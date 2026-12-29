@@ -65,18 +65,11 @@
 | 命令 | 说明 |
 | --- | --- |
 | `.\build.ps1` | 显示当前版本，提示输入新版本号（回车保持当前版本），更新 `src/manifest` 后打包 |
-| `.\build.ps1 -Version 1.1.7` | 跳过输入，直接设为指定版本并打包 |
+| `.\build.ps1 -Version 0.2.0` | 跳过输入，直接设为指定版本并打包 |
 | `.\build.ps1 -KeepVersion` | 跳过输入，保持当前版本打包 |
-| `.\build.ps1 -Version 1.1.7 -Fnpack <路径>` | 手动指定 `fnpack.exe` |
+| `.\build.ps1 -Version 0.2.0 -Fnpack <路径>` | 手动指定 `fnpack.exe` |
 
 脚本会自动查找 `fnpack.exe`（PATH、项目根目录、`_tools` 或 `%USERPROFILE%\WorkBuddy\spaces` 下）；打包源固定为 `src`，产物输出到根目录 `moonlight.fpk`。根目录的 `LICENSE` 与 `THIRD-PARTY-NOTICES.md` 是唯一维护源，脚本打包前会自动把两者合并写入 `src/LICENSE`，使 FPK 内随附完整许可文本与第三方声明。
-
-## 已知限制与排障
-
-- **复制串流 URL 到其他浏览器提示 invalid token**：会话凭证不跨浏览器共享，且新串流连接会终止同主机同应用的旧会话，原窗口随之显示 `The stream connection was lost`。Foundation Sunshine 同一时间只维护一个活动视频会话，不支持两个窗口并行观看同一路画面；切换浏览器或窗口时请先关闭原串流。
-- **串流结束后显示器分辨率不恢复**：由 Foundation Sunshine 的会话策略决定，需在 Foundation 桌面 GUI 开启「自动结束串流」（最后一个视频客户端断开时才结束串流并恢复显示器）；「断开后同时结束应用」按是否需要关闭远端程序自行开启。
-- **仅 WebSocket 传输**：飞牛统一网关不转发 UDP，因此不使用 WebRTC/UDP 直连模式；手柄、键盘锁定、WebCodecs 等特性需要浏览器安全上下文（HTTPS）。
-- **配对失败**：确认主机 IP 可达、HTTP 端口为 `47989`，并在 Foundation Sunshine 页面输入面板显示的 PIN 后点击「发送」。
 
 ## 开源许可与致谢
 
