@@ -1,0 +1,182 @@
+#!/bin/bash
+# 原生 FPK 启停：moonlight-web-stream 后端 + 统一网关 socket 适配层。
+
+LOG_FILE="${TRIM_PKGVAR}/app.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+SERVER_DIR="${TRIM_PKGVAR}/server"
+CONFIG_PATH="${SERVER_DIR}/config.json"
+PANEL_DATA="${TRIM_PKGVAR}/panel.json"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+BACKEND_BIN="${TRIM_APPDEST}/runtime/web-server"
+PANEL_DIR="${TRIM_APPDEST}/panel"
+PREFIX="/app/moonlight"
+
+export PATH=/var/apps/python312/target/bin:$PATH
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
+}
+
+ensure_config() {
+  mkdir -p "$SERVER_DIR"
+  chmod +x "$BACKEND_BIN" 2>/dev/null || true
+  if [ ! -f "$CONFIG_PATH" ]; then
+    cat > "$CONFIG_PATH" <<EOF
+{
+  "data_storage": {
+    "type": "json",
+    "path": "${TRIM_PKGVAR}/server/data.json",
+    "session_expiration_check_interval": { "secs": 300, "nanos": 0 }
+  },
+  "web_server": {
+    "bind_address": "127.0.0.1:8080",
+    "url_path_prefix": "/app/moonlight",
+    "first_login_create_admin": true,
+    "first_login_assign_global_hosts": true,
+    "forwarded_header": {
+      "username_header": "X-Forwarded-User",
+      "auto_create_missing_user": true,
+      "ignore_case": false
+    }
+  },
+  "moonlight": {
+    "default_http_port": 47989,
+    "pair_device_name": "moonlight-fnos"
+  },
+  "log": {
+    "level_filter": "Info"
+  }
+}
+EOF
+  fi
+}
+
+check_pid() {
+  kill -0 "$1" 2>/dev/null
+}
+
+read_pids() {
+  BACKEND_PID=""
+  PROXY_PID=""
+  if [ -f "$PID_FILE" ]; then
+    BACKEND_PID="$(sed -n '1p' "$PID_FILE" | tr -d '[:space:]')"
+    PROXY_PID="$(sed -n '2p' "$PID_FILE" | tr -d '[:space:]')"
+  fi
+}
+
+status_app() {
+  read_pids
+  if [ -n "$BACKEND_PID" ] && check_pid "$BACKEND_PID" && [ -n "$PROXY_PID" ] && check_pid "$PROXY_PID"; then
+    return 0
+  fi
+  return 1
+}
+
+wait_backend() {
+  local i=0
+  while [ "$i" -lt 30 ]; do
+    if ! check_pid "$BACKEND_PID"; then
+      return 1
+    fi
+    if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(("127.0.0.1",8080))==0 else 1)' 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  return 1
+}
+
+wait_socket() {
+  local i=0
+  while [ "$i" -lt 10 ]; do
+    if [ -S "$SOCKET_PATH" ] && check_pid "$PROXY_PID"; then
+      return 0
+    fi
+    sleep 0.3
+    i=$((i + 1))
+  done
+  return 1
+}
+
+start_app() {
+  if status_app; then
+    return 0
+  fi
+  rm -f "$PID_FILE" "$SOCKET_PATH"
+  ensure_config
+  log_msg "Starting Moonlight for fnOS..."
+
+  (
+    cd "${TRIM_APPDEST}/runtime" || exit 1
+    exec env BIND_ADDRESS=127.0.0.1:8080 PATH_PREFIX="$PREFIX" FORWARDED_HEADER=X-Forwarded-User \
+      "$BACKEND_BIN" --config-path "$CONFIG_PATH"
+  ) >> "$LOG_FILE" 2>&1 &
+  BACKEND_PID=$!
+
+  if ! wait_backend; then
+    log_msg "Backend failed to start"
+    kill -TERM "$BACKEND_PID" 2>/dev/null || true
+    return 1
+  fi
+
+  PANEL_DIR="$PANEL_DIR" PANEL_DATA="$PANEL_DATA" SOCKET_PATH="$SOCKET_PATH" \
+    APP_ICON_FILE="${TRIM_APPDEST}/ui/images/icon_64.png" \
+    GATEWAY_PREFIX="$PREFIX" BACKEND_HOST=127.0.0.1 BACKEND_PORT=8080 \
+    python3 "${TRIM_APPDEST}/server.py" >> "$LOG_FILE" 2>&1 &
+  PROXY_PID=$!
+
+  if ! wait_socket; then
+    log_msg "Gateway adapter failed to start"
+    kill -TERM "$PROXY_PID" "$BACKEND_PID" 2>/dev/null || true
+    rm -f "$PID_FILE" "$SOCKET_PATH"
+    return 1
+  fi
+
+  echo "$BACKEND_PID" > "$PID_FILE"
+  echo "$PROXY_PID" >> "$PID_FILE"
+  log_msg "Started (backend=$BACKEND_PID adapter=$PROXY_PID)"
+}
+
+stop_one() {
+  local pid="$1"
+  [ -z "$pid" ] && return 0
+  if check_pid "$pid"; then
+    kill -TERM "$pid" 2>> "$LOG_FILE" || true
+    local i=0
+    while check_pid "$pid" && [ "$i" -lt 10 ]; do
+      sleep 1
+      i=$((i + 1))
+    done
+    if check_pid "$pid"; then
+      kill -KILL "$pid" 2>> "$LOG_FILE" || true
+    fi
+  fi
+}
+
+stop_app() {
+  log_msg "Stopping Moonlight for fnOS..."
+  read_pids
+  stop_one "$PROXY_PID"
+  stop_one "$BACKEND_PID"
+  rm -f "$PID_FILE" "$SOCKET_PATH"
+}
+
+case "$1" in
+  start)
+    start_app
+    ;;
+  stop)
+    stop_app
+    ;;
+  status)
+    if status_app; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    echo "Unknown command: $1" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
+esac

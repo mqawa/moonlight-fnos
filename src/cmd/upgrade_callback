@@ -1,0 +1,3 @@
+#!/bin/bash
+"${TRIM_APPDEST}/cmd/main" start
+exit 0

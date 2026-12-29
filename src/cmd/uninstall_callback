@@ -1,0 +1,3 @@
+#!/bin/bash
+# 不删除 ${TRIM_PKGVAR} 中的收藏、配对与设置，便于重装后恢复。
+exit 0

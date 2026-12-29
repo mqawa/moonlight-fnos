@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moonlight</title>
+  <link rel="icon" href="/app/moonlight/icon.png" type="image/png" />
+  <link rel="stylesheet" href="/app/moonlight/panel/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark"></span>
+      <span>Moonlight</span>
+    </div>
+    <div class="actions">
+      <button id="btn-home" class="btn primary" type="button">主页</button>
+      <button id="btn-hosts" class="btn" type="button">主机管理</button>
+      <button id="btn-settings" class="btn" type="button">设置</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <section id="view-panel">
+      <div class="section-head">
+        <h2>主页</h2>
+        <div class="section-actions">
+          <button id="btn-add" class="btn primary" type="button">添加收藏</button>
+        </div>
+      </div>
+      <div id="grid" class="grid"></div>
+      <div id="empty" class="empty" hidden>
+        <div class="empty-icon"></div>
+        <p>还没有收藏的串流入口</p>
+        <button id="btn-empty-add" class="btn primary" type="button">添加第一个</button>
+      </div>
+    </section>
+
+    <section id="view-hosts" hidden>
+      <div class="section-head">
+        <h2>主机管理</h2>
+        <div class="section-actions">
+          <button id="btn-host-refresh" class="btn" type="button">刷新</button>
+          <button id="btn-host-add" class="btn primary" type="button">添加主机</button>
+        </div>
+      </div>
+      <div id="host-grid" class="host-grid"></div>
+      <div id="host-empty" class="empty" hidden>
+        <div class="empty-icon"></div>
+        <p>还没有添加主机</p>
+        <button id="btn-host-empty-add" class="btn primary" type="button">添加主机</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="stream-layer" class="stream-layer" hidden>
+    <div class="stream-bar">
+      <button id="btn-back" class="btn" type="button">返回面板</button>
+      <span id="stream-title" class="stream-title"></span>
+    </div>
+    <iframe id="stream-frame" title="Moonlight Stream" allow="fullscreen; keyboard-lock; gamepad; autoplay"></iframe>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="dialog">
+      <div class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button id="btn-close-modal" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div id="dialog-body" class="dialog-body"></div>
+      <div id="dialog-foot" class="dialog-foot"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app/moonlight/panel/app.js"></script>
+</body>
+</html>

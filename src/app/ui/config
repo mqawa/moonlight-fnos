@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "moonlight.main": {
+      "title": "Moonlight",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/moonlight",
+      "gatewaySocket": "app.sock",
+      "url": "/app/moonlight/panel",
+      "allUsers": true
+    }
+  }
+}

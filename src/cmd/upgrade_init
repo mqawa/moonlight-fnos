@@ -1,0 +1,3 @@
+#!/bin/bash
+# 保留 ${TRIM_PKGVAR} 中的配对凭据与收藏配置。
+exit 0

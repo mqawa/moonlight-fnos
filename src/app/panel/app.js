@@ -1,0 +1,784 @@
+(() => {
+  const PREFIX = "/app/moonlight";
+  const STREAM_URL = PREFIX + "/stream.html";
+  const API = PREFIX + "/api";
+  const STATE_URL = PREFIX + "/panel/api/state";
+
+  const DEFAULT_SETTINGS = {
+    defaultOpenMode: "tab",
+    dataTransport: "websocket",
+    bitrate: 10000,
+    fps: 60,
+    videoSize: "1080p",
+    hdr: false,
+  };
+
+  let state = { settings: { ...DEFAULT_SETTINGS }, favorites: [] };
+  let hosts = [];
+  let hostDetails = {};
+  let appsCache = {};
+  let currentView = "panel";
+  let pairAbort = null;
+
+  const $ = (id) => document.getElementById(id);
+  const grid = $("grid");
+  const empty = $("empty");
+  const hostGrid = $("host-grid");
+  const hostEmpty = $("host-empty");
+  const viewPanel = $("view-panel");
+  const viewHosts = $("view-hosts");
+  const modal = $("modal");
+  const dialogTitle = $("dialog-title");
+  const dialogBody = $("dialog-body");
+  const dialogFoot = $("dialog-foot");
+  const streamLayer = $("stream-layer");
+  const streamFrame = $("stream-frame");
+  const streamTitle = $("stream-title");
+  const toastEl = $("toast");
+
+  let toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
+  }
+
+  async function loadState() {
+    try {
+      const res = await fetch(STATE_URL, { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        state = {
+          settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
+          favorites: Array.isArray(data.favorites) ? data.favorites : [],
+        };
+      }
+    } catch (err) {
+      console.error("load state failed", err);
+    }
+  }
+
+  async function saveState() {
+    const res = await fetch(STATE_URL, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state),
+    });
+    if (!res.ok) toast("保存失败");
+  }
+
+  function parseNdjson(text) {
+    const byId = new Map();
+    for (const line of text.split("\n")) {
+      const s = line.trim();
+      if (!s) continue;
+      try {
+        const obj = JSON.parse(s);
+        if (Array.isArray(obj.hosts)) {
+          for (const h of obj.hosts) byId.set(h.host_id, h);
+        } else if (obj.host_id !== undefined) {
+          byId.set(obj.host_id, { ...(byId.get(obj.host_id) || {}), ...obj });
+        }
+      } catch (_) {}
+    }
+    return [...byId.values()];
+  }
+
+  async function loadHosts() {
+    try {
+      const res = await fetch(API + "/hosts", { cache: "no-store" });
+      if (!res.ok) return [];
+      hosts = parseNdjson(await res.text());
+      return hosts;
+    } catch (err) {
+      console.error("load hosts failed", err);
+      return [];
+    }
+  }
+
+  function ndjsonReader(res, signal) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let queue = [];
+    let finished = false;
+
+    async function fill() {
+      while (!queue.length && !finished) {
+        if (signal) signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        if (done) {
+          finished = true;
+          const tail = (buffer + decoder.decode()).trim();
+          buffer = "";
+          if (tail) queue.push(JSON.parse(tail));
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (line) queue.push(JSON.parse(line));
+        }
+      }
+    }
+
+    return {
+      async next() {
+        await fill();
+        return queue.length ? queue.shift() : null;
+      },
+    };
+  }
+
+  async function loadApps(hostId) {
+    if (appsCache[hostId]) return appsCache[hostId];
+    try {
+      const res = await fetch(API + "/apps?host_id=" + encodeURIComponent(hostId), { cache: "no-store" });
+      if (!res.ok) return [];
+      const data = await res.json();
+      appsCache[hostId] = Array.isArray(data.apps) ? data.apps : [];
+      return appsCache[hostId];
+    } catch (err) {
+      console.error("load apps failed", err);
+      return [];
+    }
+  }
+
+  function hostName(id) {
+    const h = hosts.find((x) => x.host_id === id);
+    return h ? h.name : "主机 " + id;
+  }
+
+  function isPaired(h) {
+    return h.paired === "Paired";
+  }
+
+  function isOnline(h) {
+    return h.server_state != null;
+  }
+
+  function resolveMode(fav) {
+    return fav.openMode && fav.openMode !== "inherit" ? fav.openMode : state.settings.defaultOpenMode;
+  }
+
+  function buildStreamUrl(fav) {
+    const s = state.settings;
+    const p = new URLSearchParams({
+      hostId: String(fav.hostId),
+      appId: String(fav.appId),
+      dataTransport: s.dataTransport || "websocket",
+      language: "zh",
+      bitrate: String(s.bitrate || 10000),
+      fps: String(s.fps || 60),
+      videoSize: s.videoSize || "1080p",
+      hdr: s.hdr ? "true" : "false",
+    });
+    if (fav.name) p.set("title", fav.name);
+    return STREAM_URL + "?" + p.toString();
+  }
+
+  function openInline(title, url) {
+    streamTitle.textContent = title;
+    if (title) streamFrame.title = title;
+    streamFrame.src = url;
+    streamLayer.hidden = false;
+  }
+
+  function closeInline() {
+    streamLayer.hidden = true;
+    streamFrame.src = "about:blank";
+  }
+
+  function launchStream(fav, forceMode) {
+    const url = buildStreamUrl(fav);
+    const mode = forceMode || resolveMode(fav);
+    if (mode === "tab") {
+      const win = window.open(url, "_blank");
+      if (win) return;
+    }
+    openInline(fav.name, url);
+  }
+
+  function render() {
+    grid.replaceChildren();
+    empty.hidden = state.favorites.length > 0;
+    const modeLabel = { tab: "新标签", inline: "应用内" };
+
+    for (const fav of state.favorites) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.tabIndex = 0;
+      card.title = fav.name;
+
+      const icon = document.createElement("div");
+      icon.className = "card-icon";
+      const img = document.createElement("img");
+      img.src = API + "/app/image?host_id=" + encodeURIComponent(fav.hostId) + "&app_id=" + encodeURIComponent(fav.appId);
+      img.alt = "";
+      img.loading = "lazy";
+      img.onerror = () => {
+        icon.textContent = (fav.name || "?").slice(0, 1).toUpperCase();
+      };
+      icon.appendChild(img);
+
+      const name = document.createElement("div");
+      name.className = "card-name";
+      name.textContent = fav.name;
+
+      const sub = document.createElement("div");
+      sub.className = "card-sub";
+      sub.textContent = fav.subtitle || hostName(fav.hostId);
+
+      const menu = document.createElement("button");
+      menu.className = "card-menu";
+      menu.type = "button";
+      menu.textContent = "⋮";
+      menu.title = "操作";
+      menu.addEventListener("click", (e) => {
+        e.stopPropagation();
+        cardMenu(fav);
+      });
+
+      card.append(icon, name, sub, menu);
+      if (fav.openMode && fav.openMode !== "inherit") {
+        const badge = document.createElement("span");
+        badge.className = "card-mode";
+        badge.textContent = modeLabel[fav.openMode] || "";
+        card.appendChild(badge);
+      }
+
+      card.addEventListener("click", () => launchStream(fav));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          launchStream(fav);
+        }
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  function renderHosts() {
+    hostGrid.replaceChildren();
+    hostEmpty.hidden = hosts.length > 0;
+    for (const h of hosts) {
+      const card = document.createElement("div");
+      card.className = "host-card";
+
+      const top = document.createElement("div");
+      top.className = "host-card-top";
+      const info = document.createElement("div");
+      const name = document.createElement("div");
+      name.className = "host-card-name";
+      name.textContent = h.name || ("主机 " + h.host_id);
+      const addr = document.createElement("div");
+      addr.className = "host-card-addr";
+      const showAddr = () => {
+        const d = hostDetails[h.host_id];
+        const ip = (d && d.address) || h.address || "";
+        const port = (d && d.http_port) || h.http_port || 47989;
+        addr.textContent = ip ? (ip + ":" + port) : ("端口 " + port);
+      };
+      showAddr();
+      if (!h.address && !hostDetails[h.host_id]) {
+        fetch(API + "/host?host_id=" + encodeURIComponent(h.host_id), { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data && data.host) {
+              hostDetails[h.host_id] = data.host;
+              showAddr();
+            }
+          })
+          .catch(() => {});
+      }
+      info.append(name, addr);
+
+      const status = document.createElement("span");
+      status.className = "host-status";
+      if (!isOnline(h)) {
+        status.classList.add("offline");
+        status.textContent = "离线";
+      } else if (isPaired(h)) {
+        status.classList.add("paired");
+        status.textContent = "已配对";
+      } else {
+        status.textContent = "待配对";
+      }
+      top.append(info, status);
+
+      const actions = document.createElement("div");
+      actions.className = "host-card-actions";
+
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.type = "button";
+      del.textContent = "删除";
+      del.addEventListener("click", () => deleteHost(h));
+
+      if (!isPaired(h)) {
+        const pair = document.createElement("button");
+        pair.className = "btn primary";
+        pair.type = "button";
+        pair.textContent = "配对";
+        pair.addEventListener("click", () => pairDialog(h));
+        actions.append(del, pair);
+      } else {
+        const addFav = document.createElement("button");
+        addFav.className = "btn primary";
+        addFav.type = "button";
+        addFav.textContent = "添加收藏";
+        addFav.addEventListener("click", () => {
+          switchView("panel");
+          favoriteDialog(null, h.host_id);
+        });
+        actions.append(del, addFav);
+      }
+
+      card.append(top, actions);
+      hostGrid.appendChild(card);
+    }
+  }
+
+  async function refreshAll() {
+    await loadHosts();
+    renderHosts();
+    render();
+  }
+
+  function switchView(view) {
+    closeInline();
+    currentView = view;
+    viewPanel.hidden = view !== "panel";
+    viewHosts.hidden = view !== "hosts";
+    $("btn-hosts").classList.toggle("primary", view === "hosts");
+    $("btn-home").classList.toggle("primary", view !== "hosts");
+    if (view === "hosts") refreshAll();
+  }
+
+  function closeModal() {
+    if (pairAbort) {
+      pairAbort.abort();
+      pairAbort = null;
+    }
+    modal.hidden = true;
+    dialogBody.replaceChildren();
+    dialogFoot.replaceChildren();
+  }
+
+  function showModal(title, body, buttons) {
+    dialogTitle.textContent = title;
+    dialogBody.replaceChildren(body);
+    dialogFoot.replaceChildren();
+    for (const b of buttons) {
+      const btn = document.createElement("button");
+      btn.className = "btn " + (b.cls || "");
+      btn.type = "button";
+      btn.textContent = b.label;
+      btn.addEventListener("click", b.onClick);
+      dialogFoot.appendChild(btn);
+    }
+    modal.hidden = false;
+  }
+
+  function makeField(labelText, control) {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const label = document.createElement("label");
+    label.textContent = labelText;
+    wrap.append(label, control);
+    return wrap;
+  }
+
+  function cardMenu(fav) {
+    const box = document.createElement("div");
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = fav.name + " · " + hostName(fav.hostId);
+    box.appendChild(hint);
+
+    showModal("收藏操作", box, [
+      {
+        label: "删除", cls: "danger", onClick: async () => {
+          state.favorites = state.favorites.filter((f) => f.id !== fav.id);
+          await saveState();
+          render();
+          closeModal();
+          toast("已删除");
+        },
+      },
+      {
+        label: "应用内打开", onClick: () => { closeModal(); launchStream(fav, "inline"); },
+      },
+      {
+        label: "新标签打开", onClick: () => { closeModal(); launchStream(fav, "tab"); },
+      },
+      {
+        label: "编辑", cls: "primary", onClick: () => { favoriteDialog(fav); },
+      },
+    ]);
+  }
+
+  async function addHostDialog() {
+    const body = document.createElement("div");
+    const form = document.createElement("div");
+
+    const addrInput = document.createElement("input");
+    addrInput.type = "text";
+    addrInput.placeholder = "例如 192.168.1.100";
+    const portInput = document.createElement("input");
+    portInput.type = "number";
+    portInput.min = "1";
+    portInput.max = "65535";
+    portInput.value = "47989";
+
+    const row = document.createElement("div");
+    row.className = "field-row";
+    row.append(makeField("主机地址", addrInput), makeField("HTTP 端口", portInput));
+    form.appendChild(row);
+    body.appendChild(form);
+
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "填写 Foundation Sunshine 所在 Windows 主机的局域网 IP，添加后可直接配对。";
+    body.appendChild(hint);
+
+    showModal("添加主机", body, [
+      { label: "取消", onClick: closeModal },
+      {
+        label: "添加", cls: "primary", onClick: async () => {
+          const address = addrInput.value.trim();
+          const httpPort = Number(portInput.value) || 47989;
+          if (!address) { toast("请填写主机地址"); return; }
+          try {
+            const res = await fetch(API + "/host", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ address, http_port: httpPort }),
+            });
+            if (!res.ok) {
+              toast(res.status === 404 ? "无法连接主机，请检查地址与端口" : "添加主机失败");
+              return;
+            }
+            const data = await res.json();
+            const host = data.host || data;
+            if (host && host.host_id) hostDetails[host.host_id] = host;
+            closeModal();
+            await refreshAll();
+            toast("主机已添加");
+            pairDialog(host);
+          } catch (err) {
+            console.error("add host failed", err);
+            toast("无法连接服务");
+          }
+        },
+      },
+    ]);
+    addrInput.focus();
+  }
+
+  async function pairDialog(host) {
+    const abort = new AbortController();
+    pairAbort = abort;
+    const body = document.createElement("div");
+    const box = document.createElement("div");
+    box.className = "pin-box";
+    const pinValue = document.createElement("div");
+    pinValue.className = "pin-value";
+    pinValue.textContent = "··· ··";
+    const pinWait = document.createElement("div");
+    pinWait.className = "pin-wait";
+    pinWait.textContent = "正在生成配对 PIN…";
+    box.append(pinValue, pinWait);
+    body.appendChild(box);
+
+    showModal("配对主机", body, [{ label: "关闭", onClick: closeModal }]);
+    pinWait.textContent = "在 " + (host.name || "Foundation Sunshine") + " 页面输入下方 PIN";
+
+    try {
+      const res = await fetch(API + "/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host_id: host.host_id }),
+        signal: abort.signal,
+      });
+      if (!res.ok || !res.body) {
+        pinValue.textContent = "—";
+        pinWait.textContent = "无法发起配对（" + res.status + "）";
+        return;
+      }
+      const stream = ndjsonReader(res, abort.signal);
+      const first = await stream.next();
+      if (!first || !first.Pin) {
+        pinValue.textContent = "—";
+        pinWait.textContent = "配对失败，请重试";
+        return;
+      }
+      pinValue.textContent = String(first.Pin).replace(/(\d{2})(\d{2})/, "$1 $2");
+      pinWait.textContent = "请在 Windows 的 Foundation Sunshine「PIN 码」页面输入此码并点发送";
+      const second = await stream.next();
+      if (second && second.Paired) {
+        closeModal();
+        await refreshAll();
+        toast("配对成功");
+      } else {
+        pinWait.textContent = "配对失败，请确认 PIN 已输入并重试";
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      console.error("pair failed", err);
+      pinValue.textContent = "—";
+      pinWait.textContent = "配对中断，请检查主机是否在线";
+    }
+  }
+
+  async function deleteHost(host) {
+    showModal("删除主机", (() => {
+      const p = document.createElement("p");
+      p.className = "hint";
+      p.textContent = "删除「" + (host.name || ("主机 " + host.host_id)) + "」？关联的收藏也会一并移除。";
+      return p;
+    })(), [
+      { label: "取消", onClick: closeModal },
+      {
+        label: "删除", cls: "danger", onClick: async () => {
+          try {
+            const res = await fetch(API + "/host?host_id=" + encodeURIComponent(host.host_id), { method: "DELETE" });
+            if (!res.ok) { toast("删除失败"); return; }
+            state.favorites = state.favorites.filter((f) => Number(f.hostId) !== Number(host.host_id));
+            delete hostDetails[host.host_id];
+            await saveState();
+            closeModal();
+            await refreshAll();
+            toast("已删除");
+          } catch (err) {
+            console.error("delete host failed", err);
+            toast("删除失败");
+          }
+        },
+      },
+    ]);
+  }
+
+  async function favoriteDialog(fav, presetHostId) {
+    const isEdit = Boolean(fav);
+    const body = document.createElement("div");
+    const form = document.createElement("div");
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "显示名称";
+    nameInput.value = fav ? fav.name : "";
+    form.appendChild(makeField("名称", nameInput));
+
+    const hostSelect = document.createElement("select");
+    const appSelect = document.createElement("select");
+    const modeSelect = document.createElement("select");
+
+    for (const [val, label] of [["inherit", "跟随全局默认"], ["tab", "新标签（浏览器）"], ["inline", "应用内窗口"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      modeSelect.appendChild(o);
+    }
+    modeSelect.value = fav ? (fav.openMode || "inherit") : "inherit";
+
+    form.appendChild(makeField("主机", hostSelect));
+    form.appendChild(makeField("应用 / 桌面", appSelect));
+    form.appendChild(makeField("打开方式", modeSelect));
+    body.appendChild(form);
+
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    body.appendChild(hint);
+
+    showModal(isEdit ? "编辑收藏" : "添加收藏", body, [
+      { label: "取消", onClick: closeModal },
+      {
+        label: "保存", cls: "primary", onClick: async () => {
+          const name = nameInput.value.trim();
+          const hostId = Number(hostSelect.value);
+          const appId = Number(appSelect.value);
+          if (!name || !hostId || !appId) { toast("请填写名称并选择主机与应用"); return; }
+          const entry = {
+            id: fav ? fav.id : "f" + Date.now().toString(36),
+            name,
+            hostId,
+            appId,
+            subtitle: hostName(hostId),
+            openMode: modeSelect.value,
+          };
+          if (isEdit) {
+            state.favorites = state.favorites.map((f) => (f.id === fav.id ? entry : f));
+          } else {
+            state.favorites.push(entry);
+          }
+          await saveState();
+          render();
+          closeModal();
+          toast("已保存");
+        },
+      },
+    ]);
+
+    hint.textContent = "正在读取主机列表…";
+    const list = await loadHosts();
+    hostSelect.replaceChildren();
+    const usable = list.filter(isPaired);
+    if (!usable.length) {
+      hint.textContent = "暂无已配对主机，请先到「主机管理」添加并配对。";
+      const go = document.createElement("button");
+      go.className = "btn";
+      go.type = "button";
+      go.textContent = "前往主机管理";
+      go.addEventListener("click", () => { closeModal(); switchView("hosts"); });
+      body.appendChild(go);
+      dialogFoot.replaceChildren();
+      const cancel = document.createElement("button");
+      cancel.className = "btn";
+      cancel.type = "button";
+      cancel.textContent = "取消";
+      cancel.addEventListener("click", closeModal);
+      dialogFoot.appendChild(cancel);
+      return;
+    }
+    for (const h of usable) {
+      const o = document.createElement("option");
+      o.value = String(h.host_id);
+      o.textContent = h.name || ("主机 " + h.host_id);
+      hostSelect.appendChild(o);
+    }
+    if (presetHostId) hostSelect.value = String(presetHostId);
+    else if (fav) hostSelect.value = String(fav.hostId);
+
+    async function refreshApps() {
+      const hid = Number(hostSelect.value);
+      hint.textContent = "正在读取应用列表…";
+      const apps = await loadApps(hid);
+      appSelect.replaceChildren();
+      for (const a of apps) {
+        const o = document.createElement("option");
+        o.value = String(a.app_id);
+        o.textContent = a.title || ("应用 " + a.app_id);
+        appSelect.appendChild(o);
+      }
+      hint.textContent = apps.length ? "" : "该主机暂无应用，请先在 Foundation Sunshine 中配置。";
+      if (fav && Number(fav.hostId) === hid) appSelect.value = String(fav.appId);
+    }
+
+    hostSelect.addEventListener("change", () => { refreshApps(); });
+    await refreshApps();
+    if (!isEdit && !nameInput.value && appSelect.selectedOptions[0]) {
+      nameInput.value = appSelect.selectedOptions[0].textContent;
+    }
+  }
+
+  function settingsDialog() {
+    const s = state.settings;
+    const body = document.createElement("div");
+    const form = document.createElement("div");
+
+    const mode = document.createElement("select");
+    for (const [val, label] of [["tab", "浏览器新标签"], ["inline", "应用内窗口"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      mode.appendChild(o);
+    }
+    mode.value = s.defaultOpenMode;
+    form.appendChild(makeField("默认打开方式", mode));
+
+    const row = document.createElement("div");
+    row.className = "field-row";
+
+    const bitrate = document.createElement("input");
+    bitrate.type = "number";
+    bitrate.min = "1000";
+    bitrate.max = "150000";
+    bitrate.step = "1000";
+    bitrate.value = String(s.bitrate);
+
+    const fps = document.createElement("select");
+    for (const v of [30, 60, 90, 120]) {
+      const o = document.createElement("option");
+      o.value = String(v);
+      o.textContent = v + " FPS";
+      fps.appendChild(o);
+    }
+    fps.value = String(s.fps);
+
+    const size = document.createElement("select");
+    for (const v of ["720p", "1080p", "1440p", "4k", "native"]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = v.toUpperCase();
+      size.appendChild(o);
+    }
+    size.value = s.videoSize || "1080p";
+
+    const hdr = document.createElement("select");
+    for (const [v, label] of [["false", "关闭"], ["true", "开启"]]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = label;
+      hdr.appendChild(o);
+    }
+    hdr.value = s.hdr ? "true" : "false";
+
+    const f1 = makeField("码率 (kbps)", bitrate);
+    const f2 = makeField("帧率", fps);
+    const f3 = makeField("分辨率", size);
+    const f4 = makeField("HDR", hdr);
+    row.append(f1, f2);
+    const row2 = document.createElement("div");
+    row2.className = "field-row";
+    row2.append(f3, f4);
+    form.append(row, row2);
+    body.appendChild(form);
+
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "传输固定使用 WebSocket，无需额外端口或证书；单个收藏可在编辑时覆盖打开方式。";
+    body.appendChild(hint);
+
+    showModal("设置", body, [
+      { label: "取消", onClick: closeModal },
+      {
+        label: "保存", cls: "primary", onClick: async () => {
+          state.settings = {
+            ...DEFAULT_SETTINGS,
+            defaultOpenMode: mode.value,
+            bitrate: Number(bitrate.value) || 10000,
+            fps: Number(fps.value) || 60,
+            videoSize: size.value,
+            hdr: hdr.value === "true",
+          };
+          await saveState();
+          render();
+          closeModal();
+          toast("设置已保存");
+        },
+      },
+    ]);
+  }
+
+  $("btn-home").addEventListener("click", () => switchView("panel"));
+  $("btn-hosts").addEventListener("click", () => switchView(currentView === "hosts" ? "panel" : "hosts"));
+  $("btn-settings").addEventListener("click", settingsDialog);
+  $("btn-add").addEventListener("click", () => favoriteDialog(null));
+  $("btn-empty-add").addEventListener("click", () => favoriteDialog(null));
+  $("btn-host-refresh").addEventListener("click", () => { refreshAll(); toast("已刷新"); });
+  $("btn-host-add").addEventListener("click", addHostDialog);
+  $("btn-host-empty-add").addEventListener("click", addHostDialog);
+  $("btn-back").addEventListener("click", closeInline);
+  $("btn-close-modal").addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+
+  (async () => {
+    await Promise.all([loadState(), loadHosts()]);
+    renderHosts();
+    render();
+  })();
+})();
