@@ -26,11 +26,11 @@
 
 ## 安装
 
-产物命名：`moonlight_<版本号>_<架构>.fpk`（由 `src/manifest` 自动生成），当前为 `moonlight_0.1.0_x86.fpk`。
+产物输出到 `dist/moonlight_<版本号>_<架构>.fpk`（由 `src/manifest` 自动生成），当前版本对应 `moonlight_0.1.1_x86.fpk`。
 
 | 支持项 | 说明 |
 | --- | --- |
-| Release 版本 | `v0.1.0`（内测 / Pre-release） |
+| Release 版本 | `v0.1.1`（内测 / Pre-release） |
 | 支持架构 | `x86`（Linux x86_64，内置 musl 静态二进制） |
 | 最低飞牛 OS 版本 | `1.1.3100` |
 | 依赖应用 | `python312` |
@@ -63,7 +63,8 @@
 ```
 .
 ├── build.ps1                # 打包脚本
-├── moonlight_<ver>_<arch>.fpk  # 打包产物（含版本与架构声明）
+├── dist/                    # 打包产物目录（已 gitignore）
+│   └── moonlight_<ver>_<arch>.fpk
 ├── LICENSE                  # GPL-3.0 全文
 ├── THIRD-PARTY-NOTICES.md   # 上游组件与许可声明
 └── src/                     # FPK 源内容（manifest / app / cmd / config / 图标）
@@ -78,7 +79,7 @@
 | `.\build.ps1 -KeepVersion` | 跳过输入，保持当前版本打包 |
 | `.\build.ps1 -Version 0.2.0 -Fnpack <路径>` | 手动指定 `fnpack.exe` |
 
-脚本会自动查找 `fnpack.exe`（PATH、项目根目录、`_tools` 或 `%USERPROFILE%\WorkBuddy\spaces` 下）；打包源固定为 `src`，产物按 manifest 中的版本与架构输出到根目录 `moonlight_<版本号>_<架构>.fpk`，并在控制台显示支持版本、最低飞牛 OS 版本与支持架构。根目录的 `LICENSE` 与 `THIRD-PARTY-NOTICES.md` 是唯一维护源，脚本打包前会自动把两者合并写入 `src/LICENSE`，使 FPK 内随附完整许可文本与第三方声明。
+脚本会自动查找 `fnpack.exe`（PATH、项目根目录、`_tools` 或 `%USERPROFILE%\WorkBuddy\spaces` 下）；打包源固定为 `src`，产物按 manifest 中的版本与架构输出到 `dist/moonlight_<版本号>_<架构>.fpk`，并在控制台显示支持版本、最低飞牛 OS 版本与支持架构。根目录的 `LICENSE` 与 `THIRD-PARTY-NOTICES.md` 是唯一维护源，脚本打包前会自动把两者合并写入 `src/LICENSE`，使 FPK 内随附完整许可文本与第三方声明。
 
 ## 开源许可与致谢
 

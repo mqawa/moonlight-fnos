@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $root = $PSScriptRoot
 $srcDir = Join-Path $root "src"
+$distDir = Join-Path $root "dist"
 $manifest = Join-Path $srcDir "manifest"
 
 if (-not (Test-Path -LiteralPath $manifest)) {
@@ -76,7 +77,7 @@ if ($newVersion -ne $current) {
 $platform = Get-ManifestValue "platform"
 $osMinVersion = Get-ManifestValue "os_min_version"
 $appName = Get-ManifestValue "appname"
-$output = Join-Path $root ("{0}_{1}_{2}.fpk" -f $appName, $newVersion, $platform)
+$output = Join-Path $distDir ("{0}_{1}_{2}.fpk" -f $appName, $newVersion, $platform)
 
 Write-Host "支持版本：v$newVersion（飞牛 OS >= $osMinVersion）"
 Write-Host "支持架构：$platform（Linux x86_64）"
@@ -98,9 +99,12 @@ if (Test-Path -LiteralPath $rootLicense) {
     [System.IO.File]::WriteAllText((Join-Path $srcDir "LICENSE"), $licenseText, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-$rawOutput = Join-Path $root ($appName + ".fpk")
+if (-not (Test-Path -LiteralPath $distDir)) {
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+}
+$rawOutput = Join-Path $distDir ($appName + ".fpk")
 
-Push-Location $root
+Push-Location $distDir
 try {
     foreach ($p in @($output, $rawOutput)) {
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
