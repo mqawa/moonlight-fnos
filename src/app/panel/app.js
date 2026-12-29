@@ -152,6 +152,11 @@
     return h ? h.name : "主机 " + id;
   }
 
+  function hostLabel(fav) {
+    const h = hosts.find((x) => x.host_id === fav.hostId);
+    return (h && h.name) || fav.subtitle || "";
+  }
+
   function isPaired(h) {
     return h.paired === "Paired";
   }
@@ -176,7 +181,8 @@
       videoSize: s.videoSize || "1080p",
       hdr: s.hdr ? "true" : "false",
     });
-    if (fav.name) p.set("title", fav.name);
+    const label = [hostLabel(fav), fav.name].filter(Boolean).join(" | ");
+    if (label) p.set("title", label);
     return STREAM_URL + "?" + p.toString();
   }
 
@@ -773,6 +779,10 @@
   $("btn-host-add").addEventListener("click", addHostDialog);
   $("btn-host-empty-add").addEventListener("click", addHostDialog);
   $("btn-back").addEventListener("click", closeInline);
+  window.addEventListener("message", (e) => {
+    if (e.origin !== window.location.origin) return;
+    if (e.data && e.data.type === "moonlight-stream-close") closeInline();
+  });
   $("btn-close-modal").addEventListener("click", closeModal);
   modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
 
