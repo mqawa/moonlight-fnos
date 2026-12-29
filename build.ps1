@@ -10,10 +10,15 @@ $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $srcDir = Join-Path $root "src"
 $manifest = Join-Path $srcDir "manifest"
-$output = Join-Path $root "moonlight.fpk"
 
 if (-not (Test-Path -LiteralPath $manifest)) {
     throw "找不到 manifest：$manifest"
+}
+
+function Get-ManifestValue([string]$Key) {
+    $m = [regex]::Match(([System.IO.File]::ReadAllText($manifest)), "(?m)^$([regex]::Escape($Key))\s*=\s*(?<value>[^\r\n]+)")
+    if (-not $m.Success) { throw "manifest 中未找到 $Key 字段" }
+    return $m.Groups["value"].Value.Trim()
 }
 
 function Resolve-Fnpack {
@@ -56,7 +61,7 @@ if ($KeepVersion) {
 }
 
 if ($newVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "版本号格式应为 x.y.z，例如 1.1.6；实际输入：$newVersion"
+    throw "版本号格式应为 x.y.z，例如 0.1.0；实际输入：$newVersion"
 }
 
 if ($newVersion -ne $current) {
@@ -68,6 +73,14 @@ if ($newVersion -ne $current) {
     Write-Host "版本保持不变：$newVersion"
 }
 
+$platform = Get-ManifestValue "platform"
+$osMinVersion = Get-ManifestValue "os_min_version"
+$appName = Get-ManifestValue "appname"
+$output = Join-Path $root ("{0}_{1}_{2}.fpk" -f $appName, $newVersion, $platform)
+
+Write-Host "支持版本：v$newVersion（飞牛 OS >= $osMinVersion）"
+Write-Host "支持架构：$platform（Linux x86_64）"
+Write-Host "产物名称：$(Split-Path -Leaf $output)"
 $fnpackTool = Resolve-Fnpack -Explicit $Fnpack
 Write-Host "使用打包工具：$fnpackTool"
 Write-Host "打包源目录：$srcDir"
@@ -85,12 +98,17 @@ if (Test-Path -LiteralPath $rootLicense) {
     [System.IO.File]::WriteAllText((Join-Path $srcDir "LICENSE"), $licenseText, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+$rawOutput = Join-Path $root ($appName + ".fpk")
+
 Push-Location $root
 try {
-    if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Force }
+    foreach ($p in @($output, $rawOutput)) {
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+    }
     & $fnpackTool build --nosign -d $srcDir
     if ($LASTEXITCODE -ne 0) { throw "fnpack 打包失败（退出码 $LASTEXITCODE）" }
-    if (-not (Test-Path -LiteralPath $output)) { throw "未生成 $output" }
+    if (-not (Test-Path -LiteralPath $rawOutput)) { throw "fnpack 未生成 $rawOutput" }
+    Move-Item -LiteralPath $rawOutput -Destination $output -Force
     $size = (Get-Item -LiteralPath $output).Length
     Write-Host ("打包完成：{0}（{1:N0} 字节）" -f $output, $size)
 } finally {
