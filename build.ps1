@@ -80,7 +80,7 @@ $appName = Get-ManifestValue "appname"
 $output = Join-Path $distDir ("{0}_{1}_{2}.fpk" -f $appName, $newVersion, $platform)
 
 Write-Host "支持版本：v$newVersion（飞牛 OS >= $osMinVersion）"
-Write-Host "支持架构：$platform（Linux x86_64）"
+Write-Host "支持架构：$platform（飞牛平台字段；内置 Linux x86_64 musl 静态二进制，非 32 位）"
 Write-Host "产物名称：$(Split-Path -Leaf $output)"
 $fnpackTool = Resolve-Fnpack -Explicit $Fnpack
 Write-Host "使用打包工具：$fnpackTool"
