@@ -5,6 +5,7 @@ import asyncio
 import json
 import mimetypes
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -16,7 +17,9 @@ PANEL_DATA = os.environ.get("PANEL_DATA", "")
 APP_ICON_FILE = os.environ.get("APP_ICON_FILE", "")
 SOCKET_PATH = os.environ["SOCKET_PATH"]
 BACKEND_HOST = os.environ.get("BACKEND_HOST", "127.0.0.1")
-BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8080"))
+DEFAULT_BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8080"))
+SERVICE_CONFIG = os.path.join(os.path.dirname(PANEL_DATA), "service.json")
+SERVICE_MAIN = os.environ.get("SERVICE_MAIN", "")
 GATEWAY_USER_HEADER = os.environ.get("GATEWAY_USER_HEADER", "X-Trim-Userid").lower()
 FORWARDED_USER_HEADER = "X-Forwarded-User"
 
@@ -71,6 +74,118 @@ def save_state(state):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def backend_port():
+    """每次代理连接都读取服务配置，使面板改端口后无需重启适配层即可生效。"""
+    try:
+        with open(SERVICE_CONFIG, "r", encoding="utf-8") as fp:
+            port = int(json.load(fp).get("backendPort", DEFAULT_BACKEND_PORT))
+        if 1 <= port <= 65535:
+            return port
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return DEFAULT_BACKEND_PORT
+
+
+SERVICE_RESERVED_PORTS = {22, 445, 2049, 5005, 5006, 5666, 5667, 8000}
+
+
+def pkgvar_path(name):
+    return os.path.join(os.path.dirname(PANEL_DATA), name)
+
+
+def read_service_config():
+    try:
+        with open(SERVICE_CONFIG, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_service_config(port):
+    directory = os.path.dirname(SERVICE_CONFIG) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".service-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump({"backendPort": port}, fp, ensure_ascii=False, indent=2)
+        os.replace(tmp, SERVICE_CONFIG)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def read_service_pids():
+    try:
+        with open(pkgvar_path("app.pid"), "r", encoding="utf-8") as fp:
+            lines = fp.read().split()
+        return (int(lines[0]) if lines else None,
+                int(lines[1]) if len(lines) > 1 else None)
+    except (OSError, ValueError, IndexError):
+        return None, None
+
+
+def pid_alive(pid):
+    # os.kill(pid, 0) 仅在 POSIX 上是安全的存活探测；Windows 上会真的终止进程
+    if not pid or os.name != "posix":
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def port_reachable(port):
+    try:
+        with socket.create_connection((BACKEND_HOST, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def tail_log(limit=20):
+    try:
+        with open(pkgvar_path("app.log"), "r", encoding="utf-8", errors="replace") as fp:
+            return fp.read().splitlines()[-limit:]
+    except OSError:
+        return []
+
+
+def service_snapshot():
+    port = backend_port()
+    backend_pid, adapter_pid = read_service_pids()
+    try:
+        started_at = int(os.path.getmtime(pkgvar_path("app.pid")))
+    except OSError:
+        started_at = 0
+    return {
+        "port": port,
+        "backendPid": backend_pid,
+        "adapterPid": adapter_pid,
+        "running": pid_alive(backend_pid),
+        "adapterAlive": pid_alive(adapter_pid),
+        "reachable": port_reachable(port),
+        "startedAt": started_at,
+        "log": tail_log(),
+    }
+
+
+async def restart_backend_service():
+    if not SERVICE_MAIN:
+        raise OSError("未配置服务控制脚本")
+    proc = await asyncio.create_subprocess_exec(
+        "/bin/bash", SERVICE_MAIN, "restart-backend",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=50)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise OSError("重启后端超时")
+    if proc.returncode != 0:
+        raise OSError("重启后端失败: " + (err or b"").decode("utf-8", "replace")[:200])
 
 
 def session_owner(headers):
@@ -182,7 +297,7 @@ def parse_head(raw):
     return request_line, headers, header_lines
 
 
-def build_headers(header_lines, gateway_user, is_ws=False):
+def build_headers(header_lines, gateway_user, is_ws=False, port=None):
     out = []
     for k, v in header_lines:
         kl = k.lower()
@@ -198,7 +313,7 @@ def build_headers(header_lines, gateway_user, is_ws=False):
         out.append((k, v))
     if gateway_user:
         out.append((FORWARDED_USER_HEADER, gateway_user))
-    out.append(("Host", "%s:%d" % (BACKEND_HOST, BACKEND_PORT)))
+    out.append(("Host", "%s:%d" % (BACKEND_HOST, port if port is not None else backend_port())))
     return out
 
 
@@ -268,6 +383,34 @@ async def serve_panel_api(method, path, body, writer, owner, target):
             STREAMS.pop(sid, None)
         payload = b'{"ok":true}'
         status = b"200 OK"
+    elif path == PREFIX + "/panel/api/service":
+        if method == "GET":
+            payload = json.dumps(service_snapshot(), ensure_ascii=False).encode("utf-8")
+            status = b"200 OK"
+        elif method == "POST":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+                if not isinstance(req, dict):
+                    raise ValueError("invalid request")
+                if req.get("action") == "restart":
+                    await restart_backend_service()
+                elif "port" in req:
+                    port = int(req["port"])
+                    if not (1 <= port <= 65535) or port in SERVICE_RESERVED_PORTS:
+                        raise ValueError("端口不可用（1-65535，且不能是系统保留端口）")
+                    write_service_config(port)
+                    await restart_backend_service()
+                else:
+                    raise ValueError("unknown action")
+                payload = json.dumps({"ok": True, "port": backend_port()}, ensure_ascii=False).encode("utf-8")
+                status = b"200 OK"
+            except (ValueError, OSError, TypeError) as err:
+                log("service api error: %s" % err)
+                payload = json.dumps({"error": str(err)}, ensure_ascii=False).encode("utf-8")
+                status = b"400 Bad Request"
+        else:
+            payload = b'{"error":"method not allowed"}'
+            status = b"405 Method Not Allowed"
     elif path == PREFIX + "/panel/api/state":
         if method == "GET":
             payload = json.dumps(load_state(), ensure_ascii=False).encode("utf-8")
@@ -372,7 +515,8 @@ async def proxy_request(request_line, header_lines, headers, initial_body, clien
         session["state"] = "streaming"
         session["seen"] = time.time()
         session["client_writer"] = client_writer
-    out_headers = build_headers(header_lines, gateway_user, is_ws)
+    port = backend_port()
+    out_headers = build_headers(header_lines, gateway_user, is_ws, port)
     cl = int(headers.get("content-length", "0") or "0")
     body = bytearray(initial_body)
     while len(body) < cl:
@@ -382,7 +526,7 @@ async def proxy_request(request_line, header_lines, headers, initial_body, clien
         body.extend(chunk)
 
     try:
-        backend_reader, backend_writer = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
+        backend_reader, backend_writer = await asyncio.open_connection(BACKEND_HOST, port)
     except OSError as err:
         log("backend connect failed: %s" % err)
         return None
@@ -493,7 +637,7 @@ async def main():
         os.unlink(SOCKET_PATH)
     server = await asyncio.start_unix_server(handle_client, path=SOCKET_PATH)
     os.chmod(SOCKET_PATH, 0o666)
-    log("listening on %s -> %s:%d" % (SOCKET_PATH, BACKEND_HOST, BACKEND_PORT))
+    log("listening on %s -> %s:%d" % (SOCKET_PATH, BACKEND_HOST, backend_port()))
     async with server:
         await server.serve_forever()
 

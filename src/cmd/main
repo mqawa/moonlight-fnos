@@ -1,15 +1,18 @@
 #!/bin/bash
 # 原生 FPK 启停：moonlight-web-stream 后端 + 统一网关 socket 适配层。
+# 后端端口由 ${TRIM_PKGVAR}/service.json 持久化，面板可修改；restart-backend 只重启后端，适配层保持存活。
 
 LOG_FILE="${TRIM_PKGVAR}/app.log"
 PID_FILE="${TRIM_PKGVAR}/app.pid"
 SERVER_DIR="${TRIM_PKGVAR}/server"
 CONFIG_PATH="${SERVER_DIR}/config.json"
+SERVICE_PATH="${TRIM_PKGVAR}/service.json"
 PANEL_DATA="${TRIM_PKGVAR}/panel.json"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
 BACKEND_BIN="${TRIM_APPDEST}/runtime/web-server"
 PANEL_DIR="${TRIM_APPDEST}/panel"
 PREFIX="/app/moonlight"
+DEFAULT_PORT=8080
 
 export PATH=/var/apps/python312/target/bin:$PATH
 
@@ -17,38 +20,56 @@ log_msg() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
+read_service_port() {
+  python3 -c '
+import json, sys
+try:
+    p = int(json.load(open(sys.argv[1])).get("backendPort", 8080))
+except (ValueError, OSError, TypeError, AttributeError):
+    p = 8080
+print(p if 1 <= p <= 65535 else 8080)
+' "$SERVICE_PATH" 2>/dev/null || echo "$DEFAULT_PORT"
+}
+
+ensure_service_config() {
+  if [ ! -f "$SERVICE_PATH" ]; then
+    printf '{\n  "backendPort": %s\n}\n' "$DEFAULT_PORT" > "$SERVICE_PATH"
+  fi
+  BACKEND_PORT="$(read_service_port)"
+}
+
 ensure_config() {
   mkdir -p "$SERVER_DIR"
   chmod +x "$BACKEND_BIN" 2>/dev/null || true
-  if [ ! -f "$CONFIG_PATH" ]; then
-    cat > "$CONFIG_PATH" <<EOF
-{
-  "data_storage": {
+  # 用 Python 生成/更新，保证路径转义合法；每次启动都把 bind_address 同步到当前端口
+  python3 -c '
+import json, os, sys
+path, port, var = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    cfg = json.load(open(path, encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        cfg = {}
+except (ValueError, OSError):
+    cfg = {}
+cfg["data_storage"] = {
     "type": "json",
-    "path": "${TRIM_PKGVAR}/server/data.json",
-    "session_expiration_check_interval": { "secs": 300, "nanos": 0 }
-  },
-  "web_server": {
-    "bind_address": "127.0.0.1:8080",
-    "url_path_prefix": "/app/moonlight",
-    "first_login_create_admin": true,
-    "first_login_assign_global_hosts": true,
-    "forwarded_header": {
-      "username_header": "X-Forwarded-User",
-      "auto_create_missing_user": true,
-      "ignore_case": false
-    }
-  },
-  "moonlight": {
-    "default_http_port": 47989,
-    "pair_device_name": "moonlight-fnos"
-  },
-  "log": {
-    "level_filter": "Info"
-  }
+    "path": os.path.join(var, "server", "data.json"),
+    "session_expiration_check_interval": {"secs": 300, "nanos": 0},
 }
-EOF
-  fi
+ws = cfg.setdefault("web_server", {})
+ws["bind_address"] = "127.0.0.1:%d" % port
+ws.setdefault("url_path_prefix", "/app/moonlight")
+ws.setdefault("first_login_create_admin", True)
+ws.setdefault("first_login_assign_global_hosts", True)
+fh = ws.setdefault("forwarded_header", {})
+fh.setdefault("username_header", "X-Forwarded-User")
+fh.setdefault("auto_create_missing_user", True)
+fh.setdefault("ignore_case", False)
+cfg.setdefault("moonlight", {"default_http_port": 47989, "pair_device_name": "moonlight-fnos"})
+cfg.setdefault("log", {"level_filter": "Info"})
+with open(path, "w", encoding="utf-8") as fp:
+    json.dump(cfg, fp, ensure_ascii=False, indent=2)
+' "$CONFIG_PATH" "$BACKEND_PORT" "${TRIM_PKGVAR}" 2>/dev/null || log_msg "config.json generation failed"
 }
 
 check_pid() {
@@ -73,12 +94,12 @@ status_app() {
 }
 
 wait_backend() {
-  local i=0
+  local port="$1" i=0
   while [ "$i" -lt 30 ]; do
     if ! check_pid "$BACKEND_PID"; then
       return 1
     fi
-    if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(("127.0.0.1",8080))==0 else 1)' 2>/dev/null; then
+    if python3 -c 'import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(("127.0.0.1",int(sys.argv[1])))==0 else 1)' "$port" 2>/dev/null; then
       return 0
     fi
     sleep 0.5
@@ -99,30 +120,36 @@ wait_socket() {
   return 1
 }
 
+start_backend() {
+  local port="$1"
+  (
+    cd "${TRIM_APPDEST}/runtime" || exit 1
+    exec env BIND_ADDRESS="127.0.0.1:$port" PATH_PREFIX="$PREFIX" FORWARDED_HEADER=X-Forwarded-User \
+      "$BACKEND_BIN" --config-path "$CONFIG_PATH"
+  ) >> "$LOG_FILE" 2>&1 &
+  BACKEND_PID=$!
+  if ! wait_backend "$port"; then
+    log_msg "Backend failed to start on $port"
+    kill -TERM "$BACKEND_PID" 2>/dev/null || true
+    return 1
+  fi
+}
+
 start_app() {
   if status_app; then
     return 0
   fi
   rm -f "$PID_FILE" "$SOCKET_PATH"
+  ensure_service_config
   ensure_config
-  log_msg "Starting Moonlight for fnOS..."
+  log_msg "Starting Moonlight for fnOS (backend port $BACKEND_PORT)..."
 
-  (
-    cd "${TRIM_APPDEST}/runtime" || exit 1
-    exec env BIND_ADDRESS=127.0.0.1:8080 PATH_PREFIX="$PREFIX" FORWARDED_HEADER=X-Forwarded-User \
-      "$BACKEND_BIN" --config-path "$CONFIG_PATH"
-  ) >> "$LOG_FILE" 2>&1 &
-  BACKEND_PID=$!
-
-  if ! wait_backend; then
-    log_msg "Backend failed to start"
-    kill -TERM "$BACKEND_PID" 2>/dev/null || true
-    return 1
-  fi
+  start_backend "$BACKEND_PORT" || return 1
 
   PANEL_DIR="$PANEL_DIR" PANEL_DATA="$PANEL_DATA" SOCKET_PATH="$SOCKET_PATH" \
     APP_ICON_FILE="${TRIM_APPDEST}/ui/images/icon_64.png" \
-    GATEWAY_PREFIX="$PREFIX" BACKEND_HOST=127.0.0.1 BACKEND_PORT=8080 \
+    GATEWAY_PREFIX="$PREFIX" BACKEND_HOST=127.0.0.1 BACKEND_PORT="$BACKEND_PORT" \
+    SERVICE_MAIN="${TRIM_APPDEST}/cmd/main" \
     python3 "${TRIM_APPDEST}/server.py" >> "$LOG_FILE" 2>&1 &
   PROXY_PID=$!
 
@@ -135,7 +162,7 @@ start_app() {
 
   echo "$BACKEND_PID" > "$PID_FILE"
   echo "$PROXY_PID" >> "$PID_FILE"
-  log_msg "Started (backend=$BACKEND_PID adapter=$PROXY_PID)"
+  log_msg "Started (backend=$BACKEND_PID adapter=$PROXY_PID port=$BACKEND_PORT)"
 }
 
 stop_one() {
@@ -162,6 +189,25 @@ stop_app() {
   rm -f "$PID_FILE" "$SOCKET_PATH"
 }
 
+# 只重启 web-server：适配层不重启，因此面板发起的 HTTP 响应不会被自己 kill 掉
+restart_backend() {
+  read_pids
+  ensure_service_config
+  ensure_config
+  log_msg "Restarting backend on port $BACKEND_PORT (old pid=$BACKEND_PID)..."
+  stop_one "$BACKEND_PID"
+  if ! start_backend "$BACKEND_PORT"; then
+    log_msg "Backend restart failed on $BACKEND_PORT"
+    return 1
+  fi
+  if [ -n "$PROXY_PID" ] && check_pid "$PROXY_PID"; then
+    printf '%s\n%s\n' "$BACKEND_PID" "$PROXY_PID" > "$PID_FILE"
+  else
+    printf '%s\n' "$BACKEND_PID" > "$PID_FILE"
+  fi
+  log_msg "Backend restarted (backend=$BACKEND_PID adapter=$PROXY_PID port=$BACKEND_PORT)"
+}
+
 case "$1" in
   start)
     start_app
@@ -174,6 +220,9 @@ case "$1" in
       exit 0
     fi
     exit 3
+    ;;
+  restart-backend)
+    restart_backend
     ;;
   *)
     echo "Unknown command: $1" > "$TRIM_TEMP_LOGFILE"

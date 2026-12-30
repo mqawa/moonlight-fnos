@@ -1,3 +1,5 @@
 #!/bin/bash
+# 卸载前只停服务并记录用户选择，删除动作统一放到 uninstall_callback，避免中途取消留下半删状态。
 "${TRIM_APPDEST}/cmd/main" stop
+echo "卸载方式：${wizard_uninstall_mode:-keep}（数据清理将在卸载回调中执行）" >> "${TRIM_TEMP_LOGFILE:-/dev/null}"
 exit 0

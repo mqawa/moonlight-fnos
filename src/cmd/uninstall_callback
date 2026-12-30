@@ -1,3 +1,32 @@
 #!/bin/bash
-# 不删除 ${TRIM_PKGVAR} 中的收藏、配对与设置，便于重装后恢复。
+# 按 wizard/uninstall 的 wizard_uninstall_mode 清理运行数据。
+# CLI / 系统内部卸载不带向导变量时默认 keep，绝不替用户删除数据。
+MODE="${wizard_uninstall_mode:-keep}"
+PKGVAR="${TRIM_PKGVAR:-}"
+LOGFILE="${TRIM_TEMP_LOGFILE:-/dev/null}"
+
+log_msg() {
+  echo "$*"
+  echo "$*" >> "$LOGFILE"
+}
+
+case "$MODE" in
+  purge)
+    case "$PKGVAR" in
+      /vol*/@appdata/*)
+        rm -f "$PKGVAR/panel.json" "$PKGVAR/service.json" \
+              "$PKGVAR/app.pid" "$PKGVAR/app.log" \
+              "$PKGVAR/server/config.json" "$PKGVAR/server/data.json"
+        rm -rf "$PKGVAR/server"
+        log_msg "完全卸载：已清理 $PKGVAR 下的收藏、配对、设置与日志"
+        ;;
+      *)
+        log_msg "TRIM_PKGVAR 不在预期路径（$PKGVAR），跳过数据清理"
+        ;;
+    esac
+    ;;
+  keep|*)
+    log_msg "保留配置卸载：未删除 $PKGVAR 下的收藏、配对、设置与日志"
+    ;;
+esac
 exit 0

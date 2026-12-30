@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "卸载 Moonlight",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_uninstall_mode",
+        "label": "卸载方式",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留配置卸载（收藏、主机配对、串流设置与日志保留，重装后继续可用）",
+            "value": "keep"
+          },
+          {
+            "label": "完全卸载（删除收藏、主机配对、串流设置与日志）",
+            "value": "purge"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "两种方式都不会删除飞牛统一管理的数据共享目录；仅涉及本应用自身的运行数据目录（TRIM_PKGVAR）。"
+      }
+    ]
+  }
+]

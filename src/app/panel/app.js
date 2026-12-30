@@ -4,6 +4,7 @@
   const API = PREFIX + "/api";
   const STATE_URL = PREFIX + "/panel/api/state";
   const STREAMS_URL = PREFIX + "/panel/api/streams";
+  const SERVICE_URL = PREFIX + "/panel/api/service";
 
   const FPS_OPTIONS = [24, 30, 40, 45, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
   // 仅列出上游 streamerSize 真实支持的档位：720p/1080p/1440p/4k/custom，其余按主机原生分辨率处理
@@ -38,6 +39,8 @@
   let activeStreams = [];
   let currentInlineSid = null;
   let sessionsBody = null;
+  let serviceBusy = false;
+  let servicePortTouched = false;
 
   const $ = (id) => document.getElementById(id);
   const grid = $("grid");
@@ -46,6 +49,7 @@
   const hostEmpty = $("host-empty");
   const viewPanel = $("view-panel");
   const viewHosts = $("view-hosts");
+  const viewService = $("view-service");
   const modal = $("modal");
   const dialogTitle = $("dialog-title");
   const dialogBody = $("dialog-body");
@@ -417,9 +421,12 @@
     currentView = view;
     viewPanel.hidden = view !== "panel";
     viewHosts.hidden = view !== "hosts";
+    viewService.hidden = view !== "service";
     $("btn-hosts").classList.toggle("primary", view === "hosts");
-    $("btn-home").classList.toggle("primary", view !== "hosts");
+    $("btn-service").classList.toggle("primary", view === "service");
+    $("btn-home").classList.toggle("primary", view === "panel");
     if (view === "hosts") refreshAll();
+    if (view === "service") pollService();
   }
 
   function closeModal() {
@@ -951,6 +958,59 @@
     return m > 0 ? (m + " 分 " + (s % 60) + " 秒") : (s + " 秒");
   }
 
+  function formatUptime(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return h > 0 ? (h + " 小时 " + m + " 分") : (m > 0 ? (m + " 分 " + (s % 60) + " 秒") : (s + " 秒"));
+  }
+
+  function renderService(d) {
+    if (!d || typeof d !== "object") return;
+    const ok = d.running && d.reachable;
+    $("service-dot").className = "service-dot " + (ok ? "ok" : "bad");
+    $("service-state-text").textContent = ok ? "运行正常"
+      : (d.running ? "后端进程存活，但端口不可达" : "后端未运行");
+    const meta = [
+      "监听端口：127.0.0.1:" + d.port,
+      "后端 PID：" + (d.backendPid || "—") + "　适配层 PID：" + (d.adapterPid || "—"),
+      "适配层：" + (d.adapterAlive ? "运行中" : "已停止") + "　端口探测：" + (d.reachable ? "可连接" : "不可连接"),
+    ];
+    if (d.startedAt) meta.push("已运行：" + formatUptime(Date.now() / 1000 - d.startedAt));
+    $("service-meta").textContent = meta.join("\n");
+    $("service-log").textContent = (d.log || []).join("\n") || "暂无日志";
+    if (!servicePortTouched) $("service-port").value = String(d.port);
+  }
+
+  async function pollService() {
+    try {
+      const res = await fetch(SERVICE_URL, { cache: "no-store" });
+      if (!res.ok) return;
+      renderService(await res.json());
+    } catch (_) { /* 状态接口暂时不可用时保留上次内容 */ }
+  }
+
+  async function serviceAction(req, okMsg) {
+    if (serviceBusy) return;
+    serviceBusy = true;
+    try {
+      const res = await fetch(SERVICE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "操作失败");
+      toast(okMsg);
+    } catch (err) {
+      toast("操作失败：" + (err && err.message ? err.message : "未知错误"));
+    } finally {
+      serviceBusy = false;
+      servicePortTouched = false;
+      await pollService();
+    }
+  }
+
   async function pollStreams() {
     try {
       const res = await fetch(STREAMS_URL, { cache: "no-store" });
@@ -1024,6 +1084,15 @@
   $("btn-home").addEventListener("click", () => switchView("panel"));
   $("btn-hosts").addEventListener("click", () => switchView(currentView === "hosts" ? "panel" : "hosts"));
   $("btn-settings").addEventListener("click", settingsDialog);
+  $("btn-service").addEventListener("click", () => switchView(currentView === "service" ? "panel" : "service"));
+  $("btn-service-refresh").addEventListener("click", () => { pollService(); toast("已刷新"); });
+  $("btn-service-restart").addEventListener("click", () => serviceAction({ action: "restart" }, "后端已重启"));
+  $("service-port").addEventListener("input", () => { servicePortTouched = true; });
+  $("btn-service-port").addEventListener("click", () => {
+    const port = Number($("service-port").value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { toast("端口需在 1–65535 之间"); return; }
+    serviceAction({ port }, "端口已保存，后端正在重启");
+  });
   $("btn-add").addEventListener("click", () => favoriteDialog(null));
   $("btn-empty-add").addEventListener("click", () => favoriteDialog(null));
   $("btn-host-refresh").addEventListener("click", () => { refreshAll(); toast("已刷新"); });
@@ -1041,6 +1110,9 @@
     await Promise.all([loadState(), loadHosts(), pollStreams()]);
     renderHosts();
     render();
-    if (typeof setInterval === "function") setInterval(pollStreams, 2000);
+    if (typeof setInterval === "function") {
+      setInterval(pollStreams, 2000);
+      setInterval(() => { if (currentView === "service") pollService(); }, 5000);
+    }
   })();
 })();
