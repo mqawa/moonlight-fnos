@@ -101,10 +101,13 @@ html, body {
 .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.danger { background: transparent; border-color: rgba(220,38,38,.45); color: var(--danger); }
 .btn.danger:hover { background: rgba(220,38,38,.09); }
+/* .btn 为 inline-flex，HTML 中的空白文本节点会被折叠吞掉；计数徽章必须由 flex gap 显式留白 */
+#btn-sessions { gap: 8px; }
 .btn .count {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--accent); color: #fff; font-size: 11px; font-weight: 650;
   display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto;
 }
 
 .session-row {
