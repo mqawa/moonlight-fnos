@@ -1,5 +1,7 @@
 # Moonlight for fnOS
 
+> **声明**：本项目由 AI 编写（WorkBuddy / 腾讯混元 Hy），架构与实现决策由项目维护者人工审查与确认。
+
 在飞牛 OS 上运行原生 Moonlight 客户端：通过飞牛统一网关，在浏览器中串流局域网的 Sunshine / Foundation Sunshine 主机，提供应用式管理面板、站点收藏与可选的串流打开方式。
 
 ## 特性
