@@ -15,19 +15,30 @@
 }
 .mlc-toggle {
   position: fixed; top: 14px; right: 14px; z-index: 99999;
-  width: 36px; height: 36px; border: 0; border-radius: 10px;
-  background: rgba(18, 22, 30, .62); color: #fff;
-  font-size: 18px; line-height: 36px; text-align: center; cursor: pointer;
-  opacity: .42; transition: opacity .15s ease, background .15s ease;
+  width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(18, 22, 30, .62); color: #fff; font-family: inherit; line-height: 1;
+  cursor: pointer; opacity: .42; transition: opacity .15s ease, background .15s ease;
   backdrop-filter: blur(6px); touch-action: manipulation;
 }
+.mlc-toggle svg { display: block; width: 18px; height: 18px; }
 .mlc-toggle:hover, .mlc-toggle:focus-visible, .mlc-toggle.mlc-active { opacity: 1; background: rgba(18, 22, 30, .86); }
 .mlc-badge {
-  position: fixed; top: 14px; right: 58px; z-index: 99999;
-  height: 28px; padding: 0 10px; border-radius: 8px;
+  position: fixed; top: 18px; right: 58px; z-index: 99999;
+  height: 28px; padding: 0 10px; border-radius: 8px; box-sizing: border-box;
+  display: flex; align-items: center;
   background: rgba(18, 22, 30, .62); color: #d8f5ff;
-  font: 12px/28px ui-monospace, SFMono-Regular, Menlo, monospace;
-  pointer-events: none; backdrop-filter: blur(6px);
+  font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none; backdrop-filter: blur(6px); white-space: nowrap;
+}
+.video-stats { display: none !important; }
+body.mlc-raw-stats .video-stats {
+  display: block !important; position: fixed; top: 58px; left: 14px; z-index: 99998;
+  max-width: calc(100vw - 28px); max-height: 60vh; overflow: auto;
+  margin: 0; padding: 10px 12px; border-radius: 10px;
+  background: rgba(18, 22, 30, .78); color: #d8f5ff; white-space: pre;
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: auto;
 }
 .mlc-panel {
   position: fixed; top: 58px; right: 14px; z-index: 100000;
@@ -68,7 +79,7 @@
   toggle.type = "button";
   toggle.title = "串流设置";
   toggle.setAttribute("aria-label", "串流设置");
-  toggle.textContent = "⚙";
+  toggle.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
 
   const panel = document.createElement("div");
   panel.className = "mlc-panel";
@@ -96,10 +107,20 @@
   };
   const ORDER = ["relayToClientRttMs", "currentFps", "resolution", "framesDropped", "packetsLost", "audioContextOutputLatencyMs"];
 
-  function readStats() {
+  function getUpstreamStats() {
     const app = window.app;
     const stream = app && typeof app.getStream === "function" ? app.getStream() : null;
     const stats = stream && typeof stream.getStats === "function" ? stream.getStats() : null;
+    // 上游统计器默认 enabled=false，只有启用后才会每 100ms 采样 getStats() 填充 statsData
+    if (stats && typeof stats.setEnabled === "function" &&
+        (!stats.isEnabled || !stats.isEnabled())) {
+      stats.setEnabled(true);
+    }
+    return stats;
+  }
+
+  function readStats() {
+    const stats = getUpstreamStats();
     return stats && typeof stats.getCurrentStats === "function" ? stats.getCurrentStats() : null;
   }
 
@@ -263,9 +284,10 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !panel.hidden) { e.stopPropagation(); setOpen(false); } }, true);
 
   rawBtn.addEventListener("click", () => {
-    const stream = window.app && typeof window.app.getStream === "function" ? window.app.getStream() : null;
-    const stats = stream && typeof stream.getStats === "function" ? stream.getStats() : null;
-    if (stats && typeof stats.toggle === "function") stats.toggle();
+    // 只切换上游原始统计浮层的可见性，不能调用上游 toggle 关闭采样（否则延迟角标会停更）
+    const on = !document.body.classList.contains("mlc-raw-stats");
+    document.body.classList.toggle("mlc-raw-stats", on);
+    rawBtn.textContent = on ? "隐藏详细统计" : "详细统计";
   });
 
   backBtn.addEventListener("click", () => {

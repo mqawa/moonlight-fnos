@@ -27,11 +27,11 @@
 
 ## 安装
 
-产物输出到 `dist/moonlight_<版本号>_<架构>.fpk`（由 `src/manifest` 自动生成），当前版本对应 `moonlight_0.1.2_x86.fpk`。
+产物输出到 `dist/moonlight_<版本号>_<架构>.fpk`（由 `src/manifest` 自动生成），当前版本对应 `moonlight_0.1.3_x86.fpk`。
 
 | 支持项 | 说明 |
 | --- | --- |
-| Release 版本 | `v0.1.2`（内测 / Pre-release） |
+| Release 版本 | `v0.1.3`（内测 / Pre-release） |
 | 支持架构 | `x86`（飞牛平台大类；内置 Linux x86_64 / amd64 musl 静态二进制，非 32 位） |
 | 最低飞牛 OS 版本 | `1.1.3100` |
 | 依赖应用 | `python312` |
