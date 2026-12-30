@@ -11,6 +11,7 @@
     fps: 60,
     videoSize: "1080p",
     hdr: false,
+    showLatency: true,
   };
 
   let state = { settings: { ...DEFAULT_SETTINGS }, favorites: [] };
@@ -180,6 +181,7 @@
       fps: String(s.fps || 60),
       videoSize: s.videoSize || "1080p",
       hdr: s.hdr ? "true" : "false",
+      latency: s.showLatency === false ? "0" : "1",
     });
     const label = [hostLabel(fav), fav.name].filter(Boolean).join(" | ");
     if (label) p.set("title", label);
@@ -733,20 +735,33 @@
     }
     hdr.value = s.hdr ? "true" : "false";
 
+    const latency = document.createElement("select");
+    for (const [v, label] of [["true", "显示"], ["false", "隐藏"]]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = label;
+      latency.appendChild(o);
+    }
+    latency.value = s.showLatency === false ? "false" : "true";
+
     const f1 = makeField("码率 (kbps)", bitrate);
     const f2 = makeField("帧率", fps);
     const f3 = makeField("分辨率", size);
     const f4 = makeField("HDR", hdr);
+    const f5 = makeField("串流延迟角标", latency);
     row.append(f1, f2);
     const row2 = document.createElement("div");
     row2.className = "field-row";
     row2.append(f3, f4);
-    form.append(row, row2);
+    const row3 = document.createElement("div");
+    row3.className = "field-row";
+    row3.append(f5);
+    form.append(row, row2, row3);
     body.appendChild(form);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "传输固定使用 WebSocket，无需额外端口或证书；单个收藏可在编辑时覆盖打开方式。";
+    hint.textContent = "串流中可点右上角图标查看延迟与实时统计，并临时调整码率、帧率、分辨率；固定使用 WebSocket，无需额外端口或证书。";
     body.appendChild(hint);
 
     showModal("设置", body, [
@@ -760,6 +775,7 @@
             fps: Number(fps.value) || 60,
             videoSize: size.value,
             hdr: hdr.value === "true",
+            showLatency: latency.value === "true",
           };
           await saveState();
           render();
