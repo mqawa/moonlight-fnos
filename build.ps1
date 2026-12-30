@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Version,
     [switch]$KeepVersion,
+    [int]$Build,
     [string]$Fnpack
 )
 
@@ -20,6 +21,15 @@ function Get-ManifestValue([string]$Key) {
     $m = [regex]::Match(([System.IO.File]::ReadAllText($manifest)), "(?m)^$([regex]::Escape($Key))\s*=\s*(?<value>[^\r\n]+)")
     if (-not $m.Success) { throw "manifest 中未找到 $Key 字段" }
     return $m.Groups["value"].Value.Trim()
+}
+
+function Set-ManifestVersion([string]$Value) {
+    $text = [System.IO.File]::ReadAllText($manifest)
+    $m = [regex]::Match($text, '(?m)^(?<prefix>version\s*=\s*)(?<value>[^\r\n]+)')
+    if (-not $m.Success) { throw "manifest 中未找到 version 字段" }
+    $v = $m.Groups["value"]
+    $updated = $text.Substring(0, $v.Index) + $Value + $text.Substring($v.Index + $v.Length)
+    [System.IO.File]::WriteAllText($manifest, $updated, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Resolve-Fnpack {
@@ -42,44 +52,58 @@ function Resolve-Fnpack {
     throw "找不到 fnpack.exe，请将它放到项目根目录或用 -Fnpack 指定路径。"
 }
 
-$text = [System.IO.File]::ReadAllText($manifest)
-$m = [regex]::Match($text, '(?m)^(?<prefix>version\s*=\s*)(?<value>[^\r\n]+)')
-if (-not $m.Success) { throw "manifest 中未找到 version 字段" }
-$current = $m.Groups["value"].Value.Trim()
-Write-Host "当前版本：$current"
+$current = Get-ManifestValue "version"
+# fnpack 强制校验版本格式为 x.y.z 或 x.y.z-<整数>，内部后缀因此使用 -<buildNo>
+$semanticBase = ($current -split '-', 2)[0]
+Write-Host "manifest 语义版本：$semanticBase（当前完整值：$current）"
 
 if ($Version -and $KeepVersion) {
     throw "不能同时使用 -Version 和 -KeepVersion"
 }
 
-if ($KeepVersion) {
-    $newVersion = $current
-} elseif ($Version) {
-    $newVersion = $Version.Trim()
-} else {
-    $typed = Read-Host "输入新版本号（直接回车保持 $current）"
-    $newVersion = if ([string]::IsNullOrWhiteSpace($typed)) { $current } else { $typed.Trim() }
-}
-
-if ($newVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "版本号格式应为 x.y.z，例如 0.1.0；实际输入：$newVersion"
-}
-
-if ($newVersion -ne $current) {
-    $value = $m.Groups["value"]
-    $updated = $text.Substring(0, $value.Index) + $newVersion + $text.Substring($value.Index + $value.Length)
-    [System.IO.File]::WriteAllText($manifest, $updated, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "已将 manifest 版本更新为：$newVersion"
-} else {
-    Write-Host "版本保持不变：$newVersion"
-}
-
 $platform = Get-ManifestValue "platform"
 $osMinVersion = Get-ManifestValue "os_min_version"
 $appName = Get-ManifestValue "appname"
-$output = Join-Path $distDir ("{0}_{1}_{2}.fpk" -f $appName, $newVersion, $platform)
+$manifestChanged = $false
 
-Write-Host "支持版本：v$newVersion（飞牛 OS >= $osMinVersion）"
+if ($Version) {
+    # 真实发布模式：只有发布到 GitHub 时才更新语义版本号
+    $newVersion = $Version.Trim()
+    if ($newVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw "语义版本号格式应为 x.y.z，例如 0.1.2；实际输入：$newVersion"
+    }
+    if ($newVersion -ne $current) {
+        Set-ManifestVersion $newVersion
+        $manifestChanged = $true
+        Write-Host "已将 manifest 语义版本更新为：$newVersion"
+    }
+    $fullVersion = $newVersion
+    Write-Host "构建类型：正式发布（无内部后缀）"
+} else {
+    # 内部构建模式：语义版本保持不变，追加 -<buildNo> 后缀（fnpack 唯一允许的内部后缀格式）
+    if ($Build -gt 0) {
+        $buildNo = $Build
+    } elseif (Test-Path -LiteralPath $distDir) {
+        $pat = '^' + [regex]::Escape($appName + '_' + $semanticBase + '-') + '(\d+)_' + [regex]::Escape($platform) + '\.fpk$'
+        $numbers = @(
+            Get-ChildItem -Path $distDir -Filter '*.fpk' -File -ErrorAction SilentlyContinue |
+                ForEach-Object { $m = [regex]::Match($_.Name, $pat); if ($m.Success) { [int]$m.Groups[1].Value } }
+        )
+        $buildNo = if ($numbers.Count) { ($numbers | Measure-Object -Maximum).Maximum + 1 } else { 1 }
+    } else {
+        $buildNo = 1
+    }
+    $fullVersion = "$semanticBase-$buildNo"
+    if ($fullVersion -ne $current) {
+        Set-ManifestVersion $fullVersion
+        $manifestChanged = $true
+    }
+    Write-Host "构建类型：内部版本（语义版本保持 $semanticBase，内部 build $buildNo；fnpack 仅允许 -<整数> 后缀）"
+}
+
+$output = Join-Path $distDir ("{0}_{1}_{2}.fpk" -f $appName, $fullVersion, $platform)
+
+Write-Host "完整版本：$fullVersion（飞牛 OS >= $osMinVersion）"
 Write-Host "支持架构：$platform（飞牛平台字段；内置 Linux x86_64 musl 静态二进制，非 32 位）"
 Write-Host "产物名称：$(Split-Path -Leaf $output)"
 $fnpackTool = Resolve-Fnpack -Explicit $Fnpack
@@ -117,4 +141,9 @@ try {
     Write-Host ("打包完成：{0}（{1:N0} 字节）" -f $output, $size)
 } finally {
     Pop-Location
+    # 内部构建结束后把 manifest 恢复到语义版本，避免仓库里出现内部后缀
+    if (-not $Version -and $manifestChanged) {
+        Set-ManifestVersion $semanticBase
+        Write-Host "manifest 已恢复为语义版本：$semanticBase"
+    }
 }

@@ -7,7 +7,8 @@ import mimetypes
 import os
 import sys
 import tempfile
-from urllib.parse import unquote, urlsplit
+import time
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 PREFIX = os.environ.get("GATEWAY_PREFIX", "/app/moonlight").rstrip("/")
 PANEL_DIR = os.environ.get("PANEL_DIR", "")
@@ -35,6 +36,12 @@ DEFAULT_STATE = {
     },
     "favorites": [],
 }
+
+# 内存中的活动串流会话：浏览器打开 stream.html 即登记（连接中），
+# WebSocket 建立后转为串流中，WS 断开 / 页面卸载 / 强制断开时移除。
+STREAMS = {}
+STALE_CONNECTING_SECS = 600
+STALE_STREAMING_SECS = 12 * 3600
 
 
 def log(msg):
@@ -64,6 +71,99 @@ def save_state(state):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def session_owner(headers):
+    return headers.get(GATEWAY_USER_HEADER) or headers.get("x-trim-username") or "fnos-user"
+
+
+def query_params(target):
+    return dict(parse_qsl(urlsplit(target).query, keep_blank_values=True))
+
+
+def prune_streams():
+    now = time.time()
+    for sid, s in list(STREAMS.items()):
+        limit = STALE_CONNECTING_SECS if s.get("state") == "connecting" else STALE_STREAMING_SECS
+        if now - s.get("started", now) > limit:
+            STREAMS.pop(sid, None)
+
+
+def register_stream(sid, owner, params):
+    if not sid:
+        return None
+    prune_streams()
+    now = time.time()
+    entry = STREAMS.get(sid)
+    if entry:
+        entry.update({
+            "owner": owner,
+            "title": params.get("title") or entry.get("title") or "",
+            "hostId": params.get("hostId") or entry.get("hostId") or "",
+            "appId": params.get("appId") or entry.get("appId") or "",
+            "seen": now,
+        })
+        return entry
+    entry = {
+        "id": sid,
+        "owner": owner,
+        "title": params.get("title") or "",
+        "hostId": params.get("hostId") or "",
+        "appId": params.get("appId") or "",
+        "state": "connecting",
+        "started": now,
+        "seen": now,
+        "client_writer": None,
+        "backend_writer": None,
+    }
+    STREAMS[sid] = entry
+    return entry
+
+
+def end_stream(sid):
+    entry = STREAMS.pop(sid, None)
+    if entry:
+        for key in ("client_writer", "backend_writer"):
+            writer = entry.get(key)
+            if writer is not None:
+                try:
+                    writer.close()
+                except OSError:
+                    pass
+    return entry is not None
+
+
+def close_streams(owner, sid=None, all_owner=False):
+    prune_streams()
+    targets = []
+    for key, entry in STREAMS.items():
+        if owner and entry.get("owner") != owner:
+            continue
+        if all_owner or (sid is not None and key == sid):
+            targets.append(key)
+    for key in targets:
+        end_stream(key)
+    return targets
+
+
+def stream_snapshot(owner):
+    prune_streams()
+    now = time.time()
+    out = []
+    for entry in STREAMS.values():
+        if owner and entry.get("owner") != owner:
+            continue
+        out.append({
+            "id": entry["id"],
+            "title": entry.get("title") or "",
+            "hostId": entry.get("hostId") or "",
+            "appId": entry.get("appId") or "",
+            "state": entry.get("state") or "connecting",
+            "started": int(entry.get("started", now)),
+            "seconds": max(0, int(now - entry.get("started", now))),
+        })
+    out.sort(key=lambda x: x["started"])
+    return out
 
 
 def parse_head(raw):
@@ -136,8 +236,39 @@ async def relay(reader, writer):
             pass
 
 
-async def serve_panel_api(method, path, body, writer):
-    if path == PREFIX + "/panel/api/state":
+async def serve_panel_api(method, path, body, writer, owner, target):
+    if path == PREFIX + "/panel/api/streams":
+        if method == "GET":
+            payload = json.dumps({"streams": stream_snapshot(owner)}, ensure_ascii=False).encode("utf-8")
+            status = b"200 OK"
+        elif method == "POST":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+                if not isinstance(req, dict):
+                    raise ValueError("invalid request")
+                closed = close_streams(owner, sid=req.get("id"), all_owner=bool(req.get("all")))
+                payload = json.dumps({"ok": True, "closed": closed}, ensure_ascii=False).encode("utf-8")
+                status = b"200 OK"
+            except (ValueError, OSError) as err:
+                payload = json.dumps({"error": str(err)}).encode("utf-8")
+                status = b"400 Bad Request"
+        else:
+            payload = b'{"error":"method not allowed"}'
+            status = b"405 Method Not Allowed"
+    elif path == PREFIX + "/panel/api/streams/register":
+        params = query_params(target)
+        register_stream(params.get("mlsid"), owner, params)
+        payload = b'{"ok":true}'
+        status = b"200 OK"
+    elif path == PREFIX + "/panel/api/streams/bye":
+        params = query_params(target)
+        sid = params.get("mlsid")
+        entry = STREAMS.get(sid)
+        if entry and entry.get("state") == "connecting" and entry.get("owner") == owner:
+            STREAMS.pop(sid, None)
+        payload = b'{"ok":true}'
+        status = b"200 OK"
+    elif path == PREFIX + "/panel/api/state":
         if method == "GET":
             payload = json.dumps(load_state(), ensure_ascii=False).encode("utf-8")
             status = b"200 OK"
@@ -232,8 +363,15 @@ async def serve_app_icon(writer):
 
 
 async def proxy_request(request_line, header_lines, headers, initial_body, client_reader, client_writer):
-    gateway_user = headers.get(GATEWAY_USER_HEADER) or headers.get("x-trim-username") or "fnos-user"
+    gateway_user = session_owner(headers)
     is_ws = headers.get("upgrade", "").lower() == "websocket" and "upgrade" in headers.get("connection", "").lower()
+    target = request_line.split(" ")[1] if len(request_line.split(" ")) > 1 else ""
+    ws_sid = query_params(target).get("mlsid") if is_ws else None
+    session = STREAMS.get(ws_sid) if ws_sid else None
+    if session and session.get("owner") == gateway_user:
+        session["state"] = "streaming"
+        session["seen"] = time.time()
+        session["client_writer"] = client_writer
     out_headers = build_headers(header_lines, gateway_user, is_ws)
     cl = int(headers.get("content-length", "0") or "0")
     body = bytearray(initial_body)
@@ -257,6 +395,8 @@ async def proxy_request(request_line, header_lines, headers, initial_body, clien
     await backend_writer.drain()
 
     if is_ws:
+        if session and session.get("owner") == gateway_user:
+            session["backend_writer"] = backend_writer
         tasks = [
             asyncio.create_task(relay(client_reader, backend_writer)),
             asyncio.create_task(relay(backend_reader, client_writer)),
@@ -265,6 +405,8 @@ async def proxy_request(request_line, header_lines, headers, initial_body, clien
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        if ws_sid and STREAMS.get(ws_sid) is session:
+            STREAMS.pop(ws_sid, None)
         return "websocket"
 
     # 读取后端响应头（含 chunked 流式 NDJSON）
@@ -294,7 +436,12 @@ async def handle_client(client_reader, client_writer):
             return
         method, target = parts[0].upper(), parts[1]
         path = urlsplit(target).path
+        owner = session_owner(headers)
         body = b""
+
+        if path == PREFIX + "/stream.html" and method == "GET":
+            params = query_params(target)
+            register_stream(params.get("mlsid"), owner, params)
 
         if path == PREFIX + "/panel/api/state" or path.startswith(PREFIX + "/panel/api/"):
             cl = int(headers.get("content-length", "0") or "0")
@@ -304,7 +451,7 @@ async def handle_client(client_reader, client_writer):
                 if not chunk:
                     break
                 body.extend(chunk)
-            await serve_panel_api(method, path, bytes(body), client_writer)
+            await serve_panel_api(method, path, bytes(body), client_writer, owner, target)
             return
 
         if path == PREFIX + "/icon.png":

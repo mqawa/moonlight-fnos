@@ -3,6 +3,7 @@
   const STREAM_URL = PREFIX + "/stream.html";
   const API = PREFIX + "/api";
   const STATE_URL = PREFIX + "/panel/api/state";
+  const STREAMS_URL = PREFIX + "/panel/api/streams";
 
   const FPS_OPTIONS = [24, 30, 40, 45, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
   // 仅列出上游 streamerSize 真实支持的档位：720p/1080p/1440p/4k/custom，其余按主机原生分辨率处理
@@ -34,6 +35,9 @@
   let appsCache = {};
   let currentView = "panel";
   let pairAbort = null;
+  let activeStreams = [];
+  let currentInlineSid = null;
+  let sessionsBody = null;
 
   const $ = (id) => document.getElementById(id);
   const grid = $("grid");
@@ -197,10 +201,16 @@
     return fav.openMode && fav.openMode !== "inherit" ? fav.openMode : state.settings.defaultOpenMode;
   }
 
-  function buildStreamUrl(fav) {
+  function makeSid() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  function buildStreamUrl(fav, sid) {
     const hostKey = String(fav.hostId);
     const s = { ...state.settings, ...(state.hostSettings[hostKey] || {}) };
     const p = new URLSearchParams({
+      mlsid: sid || makeSid(),
       hostId: hostKey,
       appId: String(fav.appId),
       dataTransport: state.settings.dataTransport || "websocket",
@@ -229,17 +239,20 @@
   }
 
   function closeInline() {
+    currentInlineSid = null;
     streamLayer.hidden = true;
     streamFrame.src = "about:blank";
   }
 
   function launchStream(fav, forceMode) {
-    const url = buildStreamUrl(fav);
+    const sid = makeSid();
+    const url = buildStreamUrl(fav, sid);
     const mode = forceMode || resolveMode(fav);
     if (mode === "tab") {
       const win = window.open(url, "_blank");
       if (win) return;
     }
+    currentInlineSid = sid;
     openInline(fav.name, url);
   }
 
@@ -415,6 +428,7 @@
       pairAbort = null;
     }
     modal.hidden = true;
+    sessionsBody = null;
     dialogBody.replaceChildren();
     dialogFoot.replaceChildren();
   }
@@ -931,6 +945,82 @@
     ]);
   }
 
+  function formatElapsed(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    return m > 0 ? (m + " 分 " + (s % 60) + " 秒") : (s + " 秒");
+  }
+
+  async function pollStreams() {
+    try {
+      const res = await fetch(STREAMS_URL, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      activeStreams = Array.isArray(data.streams) ? data.streams : [];
+    } catch (_) { return; }
+    $("btn-sessions").hidden = activeStreams.length === 0;
+    $("session-count").textContent = String(activeStreams.length);
+    if (currentInlineSid && !activeStreams.some((s) => s.id === currentInlineSid)) closeInline();
+    if (!$("modal").hidden && sessionsBody) renderSessionsDialog();
+  }
+
+  function renderSessionsDialog() {
+    if (!sessionsBody) return;
+    sessionsBody.replaceChildren();
+    if (!activeStreams.length) {
+      const p = document.createElement("p");
+      p.className = "hint";
+      p.textContent = "当前没有连接中的串流。";
+      sessionsBody.appendChild(p);
+      return;
+    }
+    for (const s of activeStreams) {
+      const row = document.createElement("div");
+      row.className = "session-row";
+      const info = document.createElement("div");
+      info.className = "session-info";
+      const name = document.createElement("div");
+      name.className = "session-name";
+      name.textContent = s.title || ("主机 " + (s.hostId || "?") + " · 应用 " + (s.appId || "?"));
+      const meta = document.createElement("div");
+      meta.className = "session-meta";
+      meta.textContent = "已" + (s.state === "connecting" ? "连接" : "串流") + " " + formatElapsed(s.seconds);
+      info.append(name, meta);
+      const tag = document.createElement("span");
+      tag.className = "session-state" + (s.state === "streaming" ? " live" : "");
+      tag.textContent = s.state === "connecting" ? "连接中" : "串流中";
+      const btn = document.createElement("button");
+      btn.className = "btn danger";
+      btn.type = "button";
+      btn.textContent = "断开";
+      btn.addEventListener("click", () => closeStream(s.id));
+      row.append(info, tag, btn);
+      sessionsBody.appendChild(row);
+    }
+  }
+
+  async function closeStream(sid) {
+    const res = await fetch(STREAMS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sid ? { id: sid } : { all: true }),
+    });
+    if (!res.ok) { toast("断开失败"); return; }
+    await pollStreams();
+    toast(sid ? "已断开该串流" : "已断开全部串流");
+  }
+
+  function sessionsDialog() {
+    const body = document.createElement("div");
+    sessionsBody = body;
+    renderSessionsDialog();
+    showModal("活动串流", body, [
+      { label: "全部断开", cls: "danger", onClick: async () => { await closeStream(null); closeModal(); } },
+      { label: "关闭", cls: "primary", onClick: () => { sessionsBody = null; closeModal(); } },
+    ]);
+  }
+
+  $("btn-sessions").addEventListener("click", () => { pollStreams(); sessionsDialog(); });
   $("btn-home").addEventListener("click", () => switchView("panel"));
   $("btn-hosts").addEventListener("click", () => switchView(currentView === "hosts" ? "panel" : "hosts"));
   $("btn-settings").addEventListener("click", settingsDialog);
@@ -948,8 +1038,9 @@
   modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
 
   (async () => {
-    await Promise.all([loadState(), loadHosts()]);
+    await Promise.all([loadState(), loadHosts(), pollStreams()]);
     renderHosts();
     render();
+    if (typeof setInterval === "function") setInterval(pollStreams, 2000);
   })();
 })();
