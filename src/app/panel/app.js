@@ -4,18 +4,30 @@
   const API = PREFIX + "/api";
   const STATE_URL = PREFIX + "/panel/api/state";
 
+  const FPS_OPTIONS = [24, 30, 40, 45, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240];
+  // 仅列出上游 streamerSize 真实支持的档位：720p/1080p/1440p/4k/custom，其余按主机原生分辨率处理
+  const SIZE_OPTIONS = [
+    ["720p", "720p · 1280×720"],
+    ["1080p", "1080p · 1920×1080"],
+    ["1440p", "1440p · 2560×1440"],
+    ["4k", "4K · 3840×2160"],
+    ["native", "原生 · 跟随主机屏幕"],
+    ["custom", "自定义 · 指定宽高"],
+  ];
+
   const DEFAULT_SETTINGS = {
     defaultOpenMode: "tab",
     dataTransport: "websocket",
     bitrate: 10000,
     fps: 60,
     videoSize: "1080p",
+    width: 1920,
+    height: 1080,
     hdr: false,
     showLatency: true,
-    nativeUi: false,
   };
 
-  let state = { settings: { ...DEFAULT_SETTINGS }, favorites: [] };
+  let state = { settings: { ...DEFAULT_SETTINGS }, hostSettings: {}, favorites: [] };
   let hosts = [];
   let hostDetails = {};
   let appsCache = {};
@@ -53,6 +65,7 @@
         const data = await res.json();
         state = {
           settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
+          hostSettings: (data.hostSettings && typeof data.hostSettings === "object") ? data.hostSettings : {},
           favorites: Array.isArray(data.favorites) ? data.favorites : [],
         };
       }
@@ -159,6 +172,18 @@
     return (h && h.name) || fav.subtitle || "";
   }
 
+  function effectiveHostSettings(hostId) {
+    return { ...state.settings, ...(state.hostSettings[String(hostId)] || {}) };
+  }
+
+  function hostSpecText(hostId) {
+    const s = effectiveHostSettings(hostId);
+    const opt = SIZE_OPTIONS.find(([val]) => val === s.videoSize);
+    const size = opt ? opt[1].split(" · ")[0] : (s.videoSize || "1080p");
+    const mbps = (Number(s.bitrate || 10000) / 1000);
+    return [String(mbps) + " Mbps", (s.fps || 60) + " FPS", size, s.hdr ? "HDR" : ""].filter(Boolean).join(" · ");
+  }
+
   function isPaired(h) {
     return h.paired === "Paired";
   }
@@ -172,9 +197,10 @@
   }
 
   function buildStreamUrl(fav) {
-    const s = { ...state.settings, ...(fav && fav.stream ? fav.stream : {}) };
+    const hostKey = String(fav.hostId);
+    const s = { ...state.settings, ...(state.hostSettings[hostKey] || {}) };
     const p = new URLSearchParams({
-      hostId: String(fav.hostId),
+      hostId: hostKey,
       appId: String(fav.appId),
       dataTransport: state.settings.dataTransport || "websocket",
       language: "zh",
@@ -183,8 +209,11 @@
       videoSize: s.videoSize || "1080p",
       hdr: s.hdr ? "true" : "false",
       latency: s.showLatency === false ? "0" : "1",
-      nativeUi: state.settings.nativeUi ? "1" : "0",
     });
+    if (s.videoSize === "custom") {
+      p.set("videoSizeCustom.width", String(s.width || 1920));
+      p.set("videoSizeCustom.height", String(s.height || 1080));
+    }
     const label = [hostLabel(fav), fav.name].filter(Boolean).join(" | ");
     if (label) p.set("title", label);
     return STREAM_URL + "?" + p.toString();
@@ -319,6 +348,10 @@
       }
       top.append(info, status);
 
+      const spec = document.createElement("div");
+      spec.className = "host-card-spec";
+      spec.textContent = hostSpecText(h.host_id) + (state.hostSettings[String(h.host_id)] ? " · 专属" : "");
+
       const actions = document.createElement("div");
       actions.className = "host-card-actions";
 
@@ -328,13 +361,19 @@
       del.textContent = "删除";
       del.addEventListener("click", () => deleteHost(h));
 
+      const settings = document.createElement("button");
+      settings.className = "btn";
+      settings.type = "button";
+      settings.textContent = "设置";
+      settings.addEventListener("click", () => hostSettingsDialog(h));
+
       if (!isPaired(h)) {
         const pair = document.createElement("button");
         pair.className = "btn primary";
         pair.type = "button";
         pair.textContent = "配对";
         pair.addEventListener("click", () => pairDialog(h));
-        actions.append(del, pair);
+        actions.append(del, settings, pair);
       } else {
         const addFav = document.createElement("button");
         addFav.className = "btn primary";
@@ -344,10 +383,10 @@
           switchView("panel");
           favoriteDialog(null, h.host_id);
         });
-        actions.append(del, addFav);
+        actions.append(del, settings, addFav);
       }
 
-      card.append(top, actions);
+      card.append(top, spec, actions);
       hostGrid.appendChild(card);
     }
   }
@@ -406,35 +445,76 @@
     const wrap = document.createElement("div");
     const row = document.createElement("div");
     row.className = "field-row";
-    const row2 = document.createElement("div");
-    row2.className = "field-row";
+    const sizeRow = document.createElement("div");
     const row3 = document.createElement("div");
     row3.className = "field-row";
+    const fpsExtra = document.createElement("div");
+    fpsExtra.className = "field-row";
+    const sizeExtra = document.createElement("div");
+    sizeExtra.className = "field-row";
 
     const bitrate = document.createElement("input");
     bitrate.type = "number";
     bitrate.min = "1000";
     bitrate.max = "150000";
-    bitrate.step = "1000";
+    bitrate.step = "500";
     bitrate.value = String(v.bitrate || 10000);
+    const bitrateField = makeField("码率 (Kbps)", bitrate);
+    const bitrateTip = document.createElement("div");
+    bitrateTip.className = "field-tip";
+    bitrateTip.textContent = "5000 = 5 Mbps · 10000 = 10 Mbps · 20000 = 20 Mbps · 50000 = 50 Mbps";
+    bitrateField.appendChild(bitrateTip);
 
     const fps = document.createElement("select");
-    for (const f of [30, 60, 90, 120]) {
+    for (const f of FPS_OPTIONS) {
       const o = document.createElement("option");
       o.value = String(f);
       o.textContent = f + " FPS";
       fps.appendChild(o);
     }
-    fps.value = String(v.fps || 60);
+    const fpsCustomOpt = document.createElement("option");
+    fpsCustomOpt.value = "custom";
+    fpsCustomOpt.textContent = "自定义 FPS";
+    fps.appendChild(fpsCustomOpt);
+    const fpsCustom = document.createElement("input");
+    fpsCustom.type = "number";
+    fpsCustom.min = "1";
+    fpsCustom.max = "240";
+    fpsCustom.step = "1";
+    fpsCustom.value = String(v.fps || 60);
+    fps.value = FPS_OPTIONS.includes(Number(v.fps)) ? String(v.fps) : "custom";
+    const fpsCustomField = makeField("自定义帧率 (1–240)", fpsCustom);
+    fpsCustomField.hidden = fps.value !== "custom";
+    fps.addEventListener("change", () => { fpsCustomField.hidden = fps.value !== "custom"; });
+    fpsExtra.appendChild(fpsCustomField);
 
     const size = document.createElement("select");
-    for (const [val, label] of [["720p", "720p"], ["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"], ["native", "原生"]]) {
+    for (const [val, label] of SIZE_OPTIONS) {
       const o = document.createElement("option");
       o.value = val;
       o.textContent = label;
       size.appendChild(o);
     }
-    size.value = v.videoSize || "1080p";
+    size.value = SIZE_OPTIONS.some(([val]) => val === v.videoSize) ? v.videoSize : "1080p";
+
+    const width = document.createElement("input");
+    width.type = "number";
+    width.min = "320";
+    width.max = "7680";
+    width.step = "2";
+    width.value = String(v.width || 1920);
+    const height = document.createElement("input");
+    height.type = "number";
+    height.min = "240";
+    height.max = "4320";
+    height.step = "2";
+    height.value = String(v.height || 1080);
+    const sizeExtraRow = document.createElement("div");
+    sizeExtraRow.className = "field-row";
+    sizeExtraRow.append(makeField("宽度 (px)", width), makeField("高度 (px)", height));
+    sizeExtra.appendChild(sizeExtraRow);
+    sizeExtra.hidden = size.value !== "custom";
+    size.addEventListener("change", () => { sizeExtra.hidden = size.value !== "custom"; });
 
     const hdr = document.createElement("select");
     for (const [val, label] of [["false", "关闭"], ["true", "开启"]]) {
@@ -454,16 +534,18 @@
     }
     latency.value = v.showLatency === false ? "false" : "true";
 
-    row.append(makeField("码率 (kbps)", bitrate), makeField("帧率", fps));
-    row2.append(makeField("分辨率", size), makeField("HDR", hdr));
-    row3.append(makeField("串流延迟角标", latency));
-    wrap.append(row, row2, row3);
+    row.append(makeField("码率 (Kbps)", bitrate), makeField("帧率", fps));
+    sizeRow.appendChild(makeField("分辨率", size));
+    row3.append(makeField("HDR", hdr), makeField("串流延迟角标", latency));
+    wrap.append(row, fpsExtra, sizeRow, sizeExtra, row3);
     return {
       wrap,
       read: () => ({
         bitrate: Number(bitrate.value) || 10000,
-        fps: Number(fps.value) || 60,
+        fps: fps.value === "custom" ? (Number(fpsCustom.value) || 60) : Number(fps.value),
         videoSize: size.value,
+        width: Number(width.value) || 1920,
+        height: Number(height.value) || 1080,
         hdr: hdr.value === "true",
         showLatency: latency.value === "true",
       }),
@@ -626,6 +708,7 @@
             const res = await fetch(API + "/host?host_id=" + encodeURIComponent(host.host_id), { method: "DELETE" });
             if (!res.ok) { toast("删除失败"); return; }
             state.favorites = state.favorites.filter((f) => Number(f.hostId) !== Number(host.host_id));
+            delete state.hostSettings[String(host.host_id)];
             delete hostDetails[host.host_id];
             await saveState();
             closeModal();
@@ -667,15 +750,6 @@
     form.appendChild(makeField("应用 / 桌面", appSelect));
     form.appendChild(makeField("打开方式", modeSelect));
 
-    const customStream = document.createElement("input");
-    customStream.type = "checkbox";
-    customStream.checked = !!(fav && fav.stream);
-    const checkField = makeField("为此机器单独设置串流参数", customStream);
-    checkField.classList.add("check");
-    const streamFields = makeStreamFields({ ...DEFAULT_SETTINGS, ...(fav && fav.stream ? fav.stream : {}) });
-    streamFields.wrap.hidden = !customStream.checked;
-    customStream.addEventListener("change", () => { streamFields.wrap.hidden = !customStream.checked; });
-    form.append(checkField, streamFields.wrap);
     body.appendChild(form);
 
     const hint = document.createElement("p");
@@ -697,7 +771,6 @@
             appId,
             subtitle: hostName(hostId),
             openMode: modeSelect.value,
-            stream: customStream.checked ? streamFields.read() : null,
           };
           if (isEdit) {
             state.favorites = state.favorites.map((f) => (f.id === fav.id ? entry : f));
@@ -779,23 +852,13 @@
     mode.value = s.defaultOpenMode;
     form.appendChild(makeField("默认打开方式", mode));
 
-    const nativeUi = document.createElement("select");
-    for (const [val, label] of [["0", "隐藏（推荐）"], ["1", "显示原生侧边栏"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      nativeUi.appendChild(o);
-    }
-    nativeUi.value = s.nativeUi ? "1" : "0";
-    form.appendChild(makeField("Moonlight 原生侧边栏", nativeUi));
-
     const fields = makeStreamFields(s);
     form.appendChild(fields.wrap);
     body.appendChild(form);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "此处为全局默认参数；如需按机器单独保存码率、帧率、分辨率等，请编辑对应收藏并勾选「为此机器单独设置串流参数」。固定使用 WebSocket，无需额外端口或证书。";
+    hint.textContent = "此处为全局默认参数；如需为某台主机单独保存码率、帧率、分辨率等，请到「主机管理」点击该主机的「设置」。固定使用 WebSocket，无需额外端口或证书。";
     body.appendChild(hint);
 
     showModal("设置", body, [
@@ -805,13 +868,51 @@
           state.settings = {
             ...DEFAULT_SETTINGS,
             defaultOpenMode: mode.value,
-            nativeUi: nativeUi.value === "1",
             ...fields.read(),
           };
           await saveState();
+          renderHosts();
           render();
           closeModal();
           toast("设置已保存");
+        },
+      },
+    ]);
+  }
+
+  function hostSettingsDialog(host) {
+    const hostId = String(host.host_id);
+    const hasCustom = Boolean(state.hostSettings[hostId]);
+    const body = document.createElement("div");
+
+    const head = document.createElement("p");
+    head.className = "hint";
+    head.textContent = "为「" + (host.name || ("主机 " + host.host_id)) + "」单独保存串流参数；该主机下的所有收藏均使用此配置，未单独设置时继承全局默认。";
+    body.appendChild(head);
+    const fields = makeStreamFields(effectiveHostSettings(host.host_id));
+    body.appendChild(fields.wrap);
+
+    showModal("主机串流设置", body, [
+      { label: "取消", onClick: closeModal },
+      {
+        label: "恢复全局默认", onClick: async () => {
+          if (!hasCustom) { closeModal(); toast("该主机已使用全局默认"); return; }
+          delete state.hostSettings[hostId];
+          await saveState();
+          renderHosts();
+          render();
+          closeModal();
+          toast("已恢复全局默认");
+        },
+      },
+      {
+        label: "保存", cls: "primary", onClick: async () => {
+          state.hostSettings[hostId] = fields.read();
+          await saveState();
+          renderHosts();
+          render();
+          closeModal();
+          toast("已保存该主机的串流设置");
         },
       },
     ]);

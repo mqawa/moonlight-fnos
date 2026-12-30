@@ -1,4 +1,4 @@
-/* 本项目自有串流 HUD：只读延迟/统计与返回控制面板；所有可编辑参数均在管理面板中按机器保存。上游代码未改动 */
+/* 本项目自有串流 HUD：只读延迟/统计与返回控制面板；所有可编辑参数均在管理面板中按主机保存。不改动上游原生界面 */
 (function () {
   "use strict";
   if (window.__mlControlsLoaded) return;
@@ -6,7 +6,6 @@
 
   const q = new URLSearchParams(location.search);
   const showLatency = q.get("latency") !== "0";
-  const showNativeUi = q.get("nativeUi") === "1";
 
   const css = document.createElement("style");
   css.textContent = `
@@ -20,22 +19,6 @@
     --mlc-line: #2b3442; --mlc-surface: #1f2631; --mlc-accent: #3b82f6;
   }
 }
-/* 默认隐藏上游蓝黑色边缘按钮与侧边栏，可在面板设置中开启 */
-body.ml-hide-native-ui #sidebar-root { display: none !important; }
-/* 上游弹窗、菜单、通知统一改为面板配色，不再出现蓝黑色块 */
-.video-stats { display: none !important; }
-.modal-content, .context-menu-background, #notification-list > * {
-  background: var(--mlc-bg) !important; color: var(--mlc-fg) !important;
-  border: 1px solid var(--mlc-line) !important; border-radius: 12px !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .22) !important;
-  backdrop-filter: none !important; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif !important;
-}
-.sidebar-content {
-  background: var(--mlc-bg) !important; border: 1px solid var(--mlc-line) !important;
-  border-radius: 12px !important; box-shadow: 0 12px 32px rgba(0, 0, 0, .22) !important;
-  backdrop-filter: none !important; color: var(--mlc-fg) !important;
-}
-.sidebar-content button { color: var(--mlc-fg) !important; }
 .mlc-hud {
   position: fixed; top: 14px; right: 14px; z-index: 99999;
   display: flex; align-items: center; gap: 8px;
@@ -70,7 +53,6 @@ body.ml-hide-native-ui #sidebar-root { display: none !important; }
 .mlc-note { margin: 8px 0 0; color: var(--mlc-muted); font-size: 11px; }
 `;
   document.head.appendChild(css);
-  document.body.classList.toggle("ml-hide-native-ui", !showNativeUi);
 
   const LABELS = {
     relayToClientRttMs: "网络延迟",
@@ -153,7 +135,7 @@ body.ml-hide-native-ui #sidebar-root { display: none !important; }
   statsBox.textContent = "等待统计数据…";
   const note = document.createElement("p");
   note.className = "mlc-note";
-  note.textContent = "串流参数请在管理面板中按机器设置并保存。";
+  note.textContent = "串流参数可在管理面板 → 主机管理中按主机设置。";
   card.append(title, statsBox, note);
   document.body.append(hud, card);
 
