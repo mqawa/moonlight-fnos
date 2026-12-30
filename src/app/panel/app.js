@@ -12,6 +12,7 @@
     videoSize: "1080p",
     hdr: false,
     showLatency: true,
+    nativeUi: false,
   };
 
   let state = { settings: { ...DEFAULT_SETTINGS }, favorites: [] };
@@ -171,17 +172,18 @@
   }
 
   function buildStreamUrl(fav) {
-    const s = state.settings;
+    const s = { ...state.settings, ...(fav && fav.stream ? fav.stream : {}) };
     const p = new URLSearchParams({
       hostId: String(fav.hostId),
       appId: String(fav.appId),
-      dataTransport: s.dataTransport || "websocket",
+      dataTransport: state.settings.dataTransport || "websocket",
       language: "zh",
       bitrate: String(s.bitrate || 10000),
       fps: String(s.fps || 60),
       videoSize: s.videoSize || "1080p",
       hdr: s.hdr ? "true" : "false",
       latency: s.showLatency === false ? "0" : "1",
+      nativeUi: state.settings.nativeUi ? "1" : "0",
     });
     const label = [hostLabel(fav), fav.name].filter(Boolean).join(" | ");
     if (label) p.set("title", label);
@@ -400,6 +402,74 @@
     return wrap;
   }
 
+  function makeStreamFields(v) {
+    const wrap = document.createElement("div");
+    const row = document.createElement("div");
+    row.className = "field-row";
+    const row2 = document.createElement("div");
+    row2.className = "field-row";
+    const row3 = document.createElement("div");
+    row3.className = "field-row";
+
+    const bitrate = document.createElement("input");
+    bitrate.type = "number";
+    bitrate.min = "1000";
+    bitrate.max = "150000";
+    bitrate.step = "1000";
+    bitrate.value = String(v.bitrate || 10000);
+
+    const fps = document.createElement("select");
+    for (const f of [30, 60, 90, 120]) {
+      const o = document.createElement("option");
+      o.value = String(f);
+      o.textContent = f + " FPS";
+      fps.appendChild(o);
+    }
+    fps.value = String(v.fps || 60);
+
+    const size = document.createElement("select");
+    for (const [val, label] of [["720p", "720p"], ["1080p", "1080p"], ["1440p", "1440p"], ["4k", "4K"], ["native", "原生"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      size.appendChild(o);
+    }
+    size.value = v.videoSize || "1080p";
+
+    const hdr = document.createElement("select");
+    for (const [val, label] of [["false", "关闭"], ["true", "开启"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      hdr.appendChild(o);
+    }
+    hdr.value = v.hdr ? "true" : "false";
+
+    const latency = document.createElement("select");
+    for (const [val, label] of [["true", "显示"], ["false", "隐藏"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      latency.appendChild(o);
+    }
+    latency.value = v.showLatency === false ? "false" : "true";
+
+    row.append(makeField("码率 (kbps)", bitrate), makeField("帧率", fps));
+    row2.append(makeField("分辨率", size), makeField("HDR", hdr));
+    row3.append(makeField("串流延迟角标", latency));
+    wrap.append(row, row2, row3);
+    return {
+      wrap,
+      read: () => ({
+        bitrate: Number(bitrate.value) || 10000,
+        fps: Number(fps.value) || 60,
+        videoSize: size.value,
+        hdr: hdr.value === "true",
+        showLatency: latency.value === "true",
+      }),
+    };
+  }
+
   function cardMenu(fav) {
     const box = document.createElement("div");
     const hint = document.createElement("p");
@@ -596,6 +666,16 @@
     form.appendChild(makeField("主机", hostSelect));
     form.appendChild(makeField("应用 / 桌面", appSelect));
     form.appendChild(makeField("打开方式", modeSelect));
+
+    const customStream = document.createElement("input");
+    customStream.type = "checkbox";
+    customStream.checked = !!(fav && fav.stream);
+    const checkField = makeField("为此机器单独设置串流参数", customStream);
+    checkField.classList.add("check");
+    const streamFields = makeStreamFields({ ...DEFAULT_SETTINGS, ...(fav && fav.stream ? fav.stream : {}) });
+    streamFields.wrap.hidden = !customStream.checked;
+    customStream.addEventListener("change", () => { streamFields.wrap.hidden = !customStream.checked; });
+    form.append(checkField, streamFields.wrap);
     body.appendChild(form);
 
     const hint = document.createElement("p");
@@ -617,6 +697,7 @@
             appId,
             subtitle: hostName(hostId),
             openMode: modeSelect.value,
+            stream: customStream.checked ? streamFields.read() : null,
           };
           if (isEdit) {
             state.favorites = state.favorites.map((f) => (f.id === fav.id ? entry : f));
@@ -698,70 +779,23 @@
     mode.value = s.defaultOpenMode;
     form.appendChild(makeField("默认打开方式", mode));
 
-    const row = document.createElement("div");
-    row.className = "field-row";
-
-    const bitrate = document.createElement("input");
-    bitrate.type = "number";
-    bitrate.min = "1000";
-    bitrate.max = "150000";
-    bitrate.step = "1000";
-    bitrate.value = String(s.bitrate);
-
-    const fps = document.createElement("select");
-    for (const v of [30, 60, 90, 120]) {
+    const nativeUi = document.createElement("select");
+    for (const [val, label] of [["0", "隐藏（推荐）"], ["1", "显示原生侧边栏"]]) {
       const o = document.createElement("option");
-      o.value = String(v);
-      o.textContent = v + " FPS";
-      fps.appendChild(o);
-    }
-    fps.value = String(s.fps);
-
-    const size = document.createElement("select");
-    for (const v of ["720p", "1080p", "1440p", "4k", "native"]) {
-      const o = document.createElement("option");
-      o.value = v;
-      o.textContent = v.toUpperCase();
-      size.appendChild(o);
-    }
-    size.value = s.videoSize || "1080p";
-
-    const hdr = document.createElement("select");
-    for (const [v, label] of [["false", "关闭"], ["true", "开启"]]) {
-      const o = document.createElement("option");
-      o.value = v;
+      o.value = val;
       o.textContent = label;
-      hdr.appendChild(o);
+      nativeUi.appendChild(o);
     }
-    hdr.value = s.hdr ? "true" : "false";
+    nativeUi.value = s.nativeUi ? "1" : "0";
+    form.appendChild(makeField("Moonlight 原生侧边栏", nativeUi));
 
-    const latency = document.createElement("select");
-    for (const [v, label] of [["true", "显示"], ["false", "隐藏"]]) {
-      const o = document.createElement("option");
-      o.value = v;
-      o.textContent = label;
-      latency.appendChild(o);
-    }
-    latency.value = s.showLatency === false ? "false" : "true";
-
-    const f1 = makeField("码率 (kbps)", bitrate);
-    const f2 = makeField("帧率", fps);
-    const f3 = makeField("分辨率", size);
-    const f4 = makeField("HDR", hdr);
-    const f5 = makeField("串流延迟角标", latency);
-    row.append(f1, f2);
-    const row2 = document.createElement("div");
-    row2.className = "field-row";
-    row2.append(f3, f4);
-    const row3 = document.createElement("div");
-    row3.className = "field-row";
-    row3.append(f5);
-    form.append(row, row2, row3);
+    const fields = makeStreamFields(s);
+    form.appendChild(fields.wrap);
     body.appendChild(form);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "串流中可点右上角图标查看延迟与实时统计，并临时调整码率、帧率、分辨率；固定使用 WebSocket，无需额外端口或证书。";
+    hint.textContent = "此处为全局默认参数；如需按机器单独保存码率、帧率、分辨率等，请编辑对应收藏并勾选「为此机器单独设置串流参数」。固定使用 WebSocket，无需额外端口或证书。";
     body.appendChild(hint);
 
     showModal("设置", body, [
@@ -771,11 +805,8 @@
           state.settings = {
             ...DEFAULT_SETTINGS,
             defaultOpenMode: mode.value,
-            bitrate: Number(bitrate.value) || 10000,
-            fps: Number(fps.value) || 60,
-            videoSize: size.value,
-            hdr: hdr.value === "true",
-            showLatency: latency.value === "true",
+            nativeUi: nativeUi.value === "1",
+            ...fields.read(),
           };
           await saveState();
           render();
