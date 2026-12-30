@@ -1,5 +1,5 @@
 appname=moonlight
-version=0.1.5
+version=0.1.6
 display_name=Moonlight
 desc=通过飞牛统一网关在浏览器中串流局域网 Sunshine 主机，提供收藏面板与可选的窗口打开方式。
 maintainer=MQawa

@@ -10,7 +10,7 @@
 - 上游许可：**GPL-3.0-or-later**（上游仓库 `LICENSE`）
 - 包含文件：`src/app/runtime/web-server`、`src/app/runtime/static/*`
 - 本项目对上游文件的修改：
-  - `src/app/runtime/static/stream.html`：页签标题支持 `title` 查询参数；favicon 指向本应用图标 `/app/moonlight/icon.png`；修正上游失效的 `resources/moonlight.svg` 路径并移除重复图标链接；末尾引入本项目自有的 `./ml-controls.js` 以提供只读延迟/统计 HUD 与返回控制面板入口，不改动上游原生界面样式。
+  - `src/app/runtime/static/stream.html`：页签标题支持 `title` 查询参数；favicon 指向本应用图标 `/app/moonlight/icon.png`；按 `sidebar` 查询参数写入上游原生设置 `mlSettings.hideSidebarButton`（悬停显示 / 常显，不改动上游样式）；修正上游失效的 `resources/moonlight.svg` 路径并移除重复图标链接；末尾引入本项目自有的 `./ml-controls.js` 以提供真实网络延迟 HUD 与返回控制面板入口，不改动上游原生界面样式。
   - `src/app/runtime/static/stream.js`：连接完成后的标题赋值改为尊重自定义标题（`window.__mlTitle`），避免覆盖为 `Stream: <app>`；关闭串流/正常结束时的退出逻辑改为返回本应用控制面板 `E("/panel")`（顶层标签页直接跳转，解决移动端 `window.close()` 无效导致停留在原页的问题），应用内 iframe 则向父窗口发送 `moonlight-stream-close` 消息由其关闭串流层。
   - 其余上游文件保持不变。
 - 对应源码（Corresponding Source）获取：

@@ -25,6 +25,7 @@
     height: 1080,
     hdr: false,
     showLatency: true,
+    sidebarMode: "hover",
   };
 
   let state = { settings: { ...DEFAULT_SETTINGS }, hostSettings: {}, favorites: [] };
@@ -209,6 +210,7 @@
       videoSize: s.videoSize || "1080p",
       hdr: s.hdr ? "true" : "false",
       latency: s.showLatency === false ? "0" : "1",
+      sidebar: s.sidebarMode === "always" ? "always" : "hover",
     });
     if (s.videoSize === "custom") {
       p.set("videoSizeCustom.width", String(s.width || 1920));
@@ -852,13 +854,23 @@
     mode.value = s.defaultOpenMode;
     form.appendChild(makeField("默认打开方式", mode));
 
+    const sidebar = document.createElement("select");
+    for (const [val, label] of [["hover", "悬停显示（推荐）"], ["always", "常显"]]) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      sidebar.appendChild(o);
+    }
+    sidebar.value = s.sidebarMode === "always" ? "always" : "hover";
+    form.appendChild(makeField("Moonlight 原生控制栏", sidebar));
+
     const fields = makeStreamFields(s);
     form.appendChild(fields.wrap);
     body.appendChild(form);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "此处为全局默认参数；如需为某台主机单独保存码率、帧率、分辨率等，请到「主机管理」点击该主机的「设置」。固定使用 WebSocket，无需额外端口或证书。";
+    hint.textContent = "「悬停显示」使用 Moonlight 自带的隐藏侧边栏按钮设置，鼠标移到屏幕边缘即可唤出。此处为全局默认参数；如需为某台主机单独保存码率、帧率、分辨率等，请到「主机管理」点击该主机的「设置」。固定使用 WebSocket，无需额外端口或证书。";
     body.appendChild(hint);
 
     showModal("设置", body, [
@@ -868,6 +880,7 @@
           state.settings = {
             ...DEFAULT_SETTINGS,
             defaultOpenMode: mode.value,
+            sidebarMode: sidebar.value,
             ...fields.read(),
           };
           await saveState();

@@ -1,4 +1,5 @@
-/* 本项目自有串流 HUD：只读延迟/统计与返回控制面板；所有可编辑参数均在管理面板中按主机保存。不改动上游原生界面 */
+/* 本项目自有串流 HUD：按需直读上游 WebSocket transport 的真实网络延迟与统计，以及返回控制面板。
+   不启用上游 stats 采样（避免上游原生统计文字常显），不改动上游原生界面样式 */
 (function () {
   "use strict";
   if (window.__mlControlsLoaded) return;
@@ -38,7 +39,7 @@
 .mlc-back { cursor: pointer; font-size: 13px; }
 .mlc-card {
   position: fixed; top: 54px; right: 14px; z-index: 100000;
-  width: 268px; max-width: calc(100vw - 28px); box-sizing: border-box; padding: 12px 14px;
+  width: 278px; max-width: calc(100vw - 28px); box-sizing: border-box; padding: 12px 14px;
   background: var(--mlc-bg); color: var(--mlc-fg);
   border: 1px solid var(--mlc-line); border-radius: 12px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, .24);
@@ -55,52 +56,27 @@
   document.head.appendChild(css);
 
   const LABELS = {
-    relayToClientRttMs: "网络延迟",
-    hostToRelayRttMs: "主机往返",
-    hostToRelayRttVarianceMs: "延迟抖动",
-    currentFps: "当前帧率",
-    framesDecoded: "已解码帧",
-    framesDropped: "丢帧",
-    packetsLost: "丢包",
-    packetsReceived: "收到包",
-    nackCount: "重传请求",
-    pliCount: "关键帧请求",
+    relayToClientRttMs: "客户端 ↔ NAS 网络延迟",
+    hostToRelayRttMs: "主机 ↔ NAS 网络延迟",
+    hostToRelayRttVarianceMs: "主机链路抖动",
     codec: "编码",
     resolution: "分辨率",
-    audioContextBaseLatencyMs: "音频基础延迟",
-    audioContextOutputLatencyMs: "音频输出延迟",
   };
-  const ORDER = ["relayToClientRttMs", "currentFps", "resolution", "framesDropped", "packetsLost", "audioContextOutputLatencyMs"];
+  const ORDER = ["relayToClientRttMs", "hostToRelayRttMs", "hostToRelayRttVarianceMs", "codec", "resolution"];
 
-  function getUpstreamStats() {
+  // 上游 WebSocket transport 自带 getStats()：通过 Stats Ping/Pong 测得 relayToClientRttMs
+  // （客户端 ↔ 飞牛 NAS 的真实网络往返），并从 relayStats 读取主机 ↔ NAS 的 RTT。
+  // 直接按需调用，绝不启用上游 stats 采样，以免上游原生统计文字常显。
+  function readNetworkStats() {
     const app = window.app;
     const stream = app && typeof app.getStream === "function" ? app.getStream() : null;
     const stats = stream && typeof stream.getStats === "function" ? stream.getStats() : null;
-    // 上游 stats 默认 enabled=false，只有启用后才每 100ms 采样 transport.relayToClientRttMs 等字段
-    if (stats && typeof stats.setEnabled === "function" &&
-        (!stats.isEnabled || !stats.isEnabled())) {
-      stats.setEnabled(true);
-    }
-    return stats;
-  }
-
-  function readStats() {
-    const stats = getUpstreamStats();
-    return stats && typeof stats.getCurrentStats === "function" ? stats.getCurrentStats() : null;
-  }
-
-  function flatten(raw) {
-    const out = {};
-    if (!raw) return out;
-    for (const group of ["transport", "video", "audio"]) {
-      const obj = raw[group];
-      if (obj && typeof obj === "object") {
-        for (const k of Object.keys(obj)) {
-          if (!(k in out) || (out[k] === undefined || out[k] === null)) out[k] = obj[k];
-        }
-      }
-    }
-    return out;
+    const transport = stats && stats.transport;
+    if (!transport || typeof transport.getStats !== "function") return Promise.resolve(null);
+    return Promise.race([
+      Promise.resolve().then(() => transport.getStats()).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1200)),
+    ]);
   }
 
   function fmt(key, val) {
@@ -115,7 +91,7 @@
   const badge = document.createElement("button");
   badge.className = "mlc-pill mlc-badge";
   badge.type = "button";
-  badge.title = "查看实时统计";
+  badge.title = "查看真实网络往返延迟（非渲染延迟）";
   badge.hidden = true;
 
   const backBtn = document.createElement("button");
@@ -129,13 +105,13 @@
   card.className = "mlc-card";
   card.hidden = true;
   const title = document.createElement("h3");
-  title.textContent = "实时统计";
+  title.textContent = "网络延迟与连接信息";
   const statsBox = document.createElement("div");
   statsBox.className = "mlc-stats";
-  statsBox.textContent = "等待统计数据…";
+  statsBox.textContent = "等待网络统计数据…";
   const note = document.createElement("p");
   note.className = "mlc-note";
-  note.textContent = "串流参数可在管理面板 → 主机管理中按主机设置。";
+  note.textContent = "延迟为 WebSocket 网络往返；串流参数可在管理面板 → 主机管理中按主机设置。";
   card.append(title, statsBox, note);
   document.body.append(hud, card);
 
@@ -158,35 +134,38 @@
     window.location.replace(prefix + "/panel");
   });
 
-  function refreshStats() {
-    const flat = flatten(readStats());
-    const rtt = flat.relayToClientRttMs;
-    if (showLatency && typeof rtt === "number") {
-      badge.textContent = "延迟 " + Math.round(rtt) + " ms";
-      badge.hidden = false;
-    } else {
-      badge.hidden = true;
-    }
-    if (card.hidden) return;
-    const keys = ORDER.filter((k) => fmt(k, flat[k]));
-    for (const k of Object.keys(flat)) {
-      if (keys.length >= 8) break;
-      if (!keys.includes(k) && fmt(k, flat[k]) && (k in LABELS || k.endsWith("Ms"))) keys.push(k);
-    }
-    if (!keys.length) { statsBox.textContent = "等待统计数据…"; return; }
-    statsBox.textContent = "";
-    for (const k of keys) {
-      const line = document.createElement("div");
-      line.className = "mlc-stat-line";
-      const name = document.createElement("span");
-      name.textContent = LABELS[k] || k;
-      const value = document.createElement("span");
-      value.textContent = fmt(k, flat[k]);
-      line.append(name, value);
-      statsBox.appendChild(line);
+  let busy = false;
+  async function refreshStats() {
+    if (busy) return;
+    busy = true;
+    try {
+      const flat = (await readNetworkStats()) || {};
+      const rtt = flat.relayToClientRttMs;
+      if (showLatency && typeof rtt === "number" && Number.isFinite(rtt)) {
+        badge.textContent = "网络延迟 " + Math.round(rtt) + " ms";
+        badge.hidden = false;
+      } else {
+        badge.hidden = true;
+      }
+      if (card.hidden) return;
+      const keys = ORDER.filter((k) => fmt(k, flat[k]));
+      if (!keys.length) { statsBox.textContent = "未获取到网络统计数据"; return; }
+      statsBox.textContent = "";
+      for (const k of keys) {
+        const line = document.createElement("div");
+        line.className = "mlc-stat-line";
+        const name = document.createElement("span");
+        name.textContent = LABELS[k] || k;
+        const value = document.createElement("span");
+        value.textContent = fmt(k, flat[k]);
+        line.append(name, value);
+        statsBox.appendChild(line);
+      }
+    } finally {
+      busy = false;
     }
   }
 
   refreshStats();
-  setInterval(refreshStats, 400);
+  setInterval(refreshStats, 1000);
 })();
