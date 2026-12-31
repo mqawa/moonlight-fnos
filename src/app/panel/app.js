@@ -34,7 +34,9 @@
   let hosts = [];
   let hostDetails = {};
   let appsCache = {};
+  const SETTINGS_TABS = ["stream", "app", "service", "about"];
   let currentView = "panel";
+  let currentSettingsTab = "stream";
   let pairAbort = null;
   let activeStreams = [];
   let currentInlineSid = null;
@@ -49,7 +51,7 @@
   const hostEmpty = $("host-empty");
   const viewPanel = $("view-panel");
   const viewHosts = $("view-hosts");
-  const viewService = $("view-service");
+  const viewSettings = $("view-settings");
   const modal = $("modal");
   const dialogTitle = $("dialog-title");
   const dialogBody = $("dialog-body");
@@ -421,12 +423,12 @@
     currentView = view;
     viewPanel.hidden = view !== "panel";
     viewHosts.hidden = view !== "hosts";
-    viewService.hidden = view !== "service";
-    $("btn-hosts").classList.toggle("primary", view === "hosts");
-    $("btn-service").classList.toggle("primary", view === "service");
+    viewSettings.hidden = view !== "settings";
     $("btn-home").classList.toggle("primary", view === "panel");
+    $("btn-hosts").classList.toggle("primary", view === "hosts");
+    $("btn-settings").classList.toggle("primary", view === "settings");
     if (view === "hosts") refreshAll();
-    if (view === "service") pollService();
+    if (view === "settings") renderSettingsTab(currentSettingsTab);
   }
 
   function closeModal() {
@@ -464,6 +466,110 @@
     return wrap;
   }
 
+  // 统一的下拉控件：隐藏原生 select 保留表单语义，候选列表由面板自身渲染，
+  // 避免不同浏览器 / 系统主题下原生 option 弹层与应用风格不一致。
+  let openSelectMenu = null;
+  function closeSelectMenu() {
+    if (!openSelectMenu) return;
+    openSelectMenu.menu.hidden = true;
+    openSelectMenu.wrap.classList.remove("open");
+    openSelectMenu = null;
+  }
+
+  function fireSelectChange(select) {
+    if (typeof select.dispatch === "function") select.dispatch("change");
+    else if (typeof select.dispatchEvent === "function" && typeof document.createEvent === "function") {
+      const ev = document.createEvent("HTMLEvents");
+      ev.initEvent("change", true, true);
+      select.dispatchEvent(ev);
+    }
+  }
+
+  function makeSelect(options, value, onChange) {
+    const wrap = document.createElement("div");
+    wrap.className = "ml-select";
+    const select = document.createElement("select");
+    select.className = "ml-select-native";
+    for (const [val, label] of options) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      select.appendChild(o);
+    }
+    if (value !== undefined && value !== null) select.value = value;
+    if (onChange) select.addEventListener("change", onChange);
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "ml-select-trigger";
+    const text = document.createElement("span");
+    text.className = "ml-select-text";
+    const caret = document.createElement("span");
+    caret.className = "ml-select-caret";
+    trigger.append(text, caret);
+
+    const menu = document.createElement("div");
+    menu.className = "ml-select-menu";
+    menu.hidden = true;
+
+    function currentLabel() {
+      for (const item of menu.children) {
+        if (item.datasetValue === select.value) return item.textContent;
+      }
+      return select.value;
+    }
+
+    function sync(fire) {
+      text.textContent = currentLabel();
+      for (const item of menu.children) item.classList.toggle("selected", item.datasetValue === select.value);
+      if (fire) fireSelectChange(select);
+    }
+
+    function buildMenu() {
+      menu.replaceChildren();
+      for (const o of select.children) {
+        const item = document.createElement("div");
+        item.className = "ml-option";
+        item.datasetValue = o.value;
+        item.setAttribute("data-value", o.value);
+        item.textContent = o.textContent;
+        item.addEventListener("click", () => {
+          select.value = o.value;
+          sync(true);
+          closeSelectMenu();
+        });
+        menu.appendChild(item);
+      }
+      sync(false);
+    }
+
+    trigger.addEventListener("click", (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      const wasOpen = openSelectMenu && openSelectMenu.wrap === wrap;
+      closeSelectMenu();
+      if (!wasOpen) {
+        menu.hidden = false;
+        wrap.classList.add("open");
+        openSelectMenu = { wrap, menu };
+      }
+    });
+
+    wrap.append(select, trigger, menu);
+    buildMenu();
+    return {
+      wrap,
+      select,
+      refresh: (newValue) => {
+        if (newValue !== undefined && newValue !== null) select.value = newValue;
+        buildMenu();
+      },
+    };
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", () => closeSelectMenu());
+  }
+
   function makeStreamFields(v) {
     const wrap = document.createElement("div");
     const row = document.createElement("div");
@@ -488,37 +594,28 @@
     bitrateTip.textContent = "5000 = 5 Mbps · 10000 = 10 Mbps · 20000 = 20 Mbps · 50000 = 50 Mbps";
     bitrateField.appendChild(bitrateTip);
 
-    const fps = document.createElement("select");
-    for (const f of FPS_OPTIONS) {
-      const o = document.createElement("option");
-      o.value = String(f);
-      o.textContent = f + " FPS";
-      fps.appendChild(o);
-    }
-    const fpsCustomOpt = document.createElement("option");
-    fpsCustomOpt.value = "custom";
-    fpsCustomOpt.textContent = "自定义 FPS";
-    fps.appendChild(fpsCustomOpt);
+    const fpsSel = makeSelect(
+      FPS_OPTIONS.map((f) => [String(f), f + " FPS"]).concat([["custom", "自定义 FPS"]]),
+      FPS_OPTIONS.includes(Number(v.fps)) ? String(v.fps) : "custom",
+      () => { fpsCustomField.hidden = fpsSel.select.value !== "custom"; }
+    );
+    const fps = fpsSel.select;
     const fpsCustom = document.createElement("input");
     fpsCustom.type = "number";
     fpsCustom.min = "1";
     fpsCustom.max = "240";
     fpsCustom.step = "1";
     fpsCustom.value = String(v.fps || 60);
-    fps.value = FPS_OPTIONS.includes(Number(v.fps)) ? String(v.fps) : "custom";
     const fpsCustomField = makeField("自定义帧率 (1–240)", fpsCustom);
     fpsCustomField.hidden = fps.value !== "custom";
-    fps.addEventListener("change", () => { fpsCustomField.hidden = fps.value !== "custom"; });
     fpsExtra.appendChild(fpsCustomField);
 
-    const size = document.createElement("select");
-    for (const [val, label] of SIZE_OPTIONS) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      size.appendChild(o);
-    }
-    size.value = SIZE_OPTIONS.some(([val]) => val === v.videoSize) ? v.videoSize : "1080p";
+    const sizeSel = makeSelect(
+      SIZE_OPTIONS,
+      SIZE_OPTIONS.some(([val]) => val === v.videoSize) ? v.videoSize : "1080p",
+      () => { sizeExtra.hidden = sizeSel.select.value !== "custom"; }
+    );
+    const size = sizeSel.select;
 
     const width = document.createElement("input");
     width.type = "number";
@@ -537,29 +634,15 @@
     sizeExtraRow.append(makeField("宽度 (px)", width), makeField("高度 (px)", height));
     sizeExtra.appendChild(sizeExtraRow);
     sizeExtra.hidden = size.value !== "custom";
-    size.addEventListener("change", () => { sizeExtra.hidden = size.value !== "custom"; });
 
-    const hdr = document.createElement("select");
-    for (const [val, label] of [["false", "关闭"], ["true", "开启"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      hdr.appendChild(o);
-    }
-    hdr.value = v.hdr ? "true" : "false";
+    const hdrSel = makeSelect([["false", "关闭"], ["true", "开启"]], v.hdr ? "true" : "false");
+    const hdr = hdrSel.select;
+    const latencySel = makeSelect([["true", "显示"], ["false", "隐藏"]], v.showLatency === false ? "false" : "true");
+    const latency = latencySel.select;
 
-    const latency = document.createElement("select");
-    for (const [val, label] of [["true", "显示"], ["false", "隐藏"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      latency.appendChild(o);
-    }
-    latency.value = v.showLatency === false ? "false" : "true";
-
-    row.append(makeField("码率 (Kbps)", bitrate), makeField("帧率", fps));
-    sizeRow.appendChild(makeField("分辨率", size));
-    row3.append(makeField("HDR", hdr), makeField("串流延迟角标", latency));
+    row.append(makeField("码率 (Kbps)", bitrate), makeField("帧率", fpsSel.wrap));
+    sizeRow.appendChild(makeField("分辨率", sizeSel.wrap));
+    row3.append(makeField("HDR", hdrSel.wrap), makeField("串流延迟角标", latencySel.wrap));
     wrap.append(row, fpsExtra, sizeRow, sizeExtra, row3);
     return {
       wrap,
@@ -757,21 +840,19 @@
     nameInput.value = fav ? fav.name : "";
     form.appendChild(makeField("名称", nameInput));
 
-    const hostSelect = document.createElement("select");
-    const appSelect = document.createElement("select");
-    const modeSelect = document.createElement("select");
+    const hostSel = makeSelect([]);
+    const appSel = makeSelect([]);
+    const modeSel = makeSelect(
+      [["inherit", "跟随全局默认"], ["tab", "新标签（浏览器）"], ["inline", "应用内窗口"]],
+      fav ? (fav.openMode || "inherit") : "inherit"
+    );
+    const hostSelect = hostSel.select;
+    const appSelect = appSel.select;
+    const modeSelect = modeSel.select;
 
-    for (const [val, label] of [["inherit", "跟随全局默认"], ["tab", "新标签（浏览器）"], ["inline", "应用内窗口"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      modeSelect.appendChild(o);
-    }
-    modeSelect.value = fav ? (fav.openMode || "inherit") : "inherit";
-
-    form.appendChild(makeField("主机", hostSelect));
-    form.appendChild(makeField("应用 / 桌面", appSelect));
-    form.appendChild(makeField("打开方式", modeSelect));
+    form.appendChild(makeField("主机", hostSel.wrap));
+    form.appendChild(makeField("应用 / 桌面", appSel.wrap));
+    form.appendChild(makeField("打开方式", modeSel.wrap));
 
     body.appendChild(form);
 
@@ -837,6 +918,7 @@
     }
     if (presetHostId) hostSelect.value = String(presetHostId);
     else if (fav) hostSelect.value = String(fav.hostId);
+    hostSel.refresh();
 
     async function refreshApps() {
       const hid = Number(hostSelect.value);
@@ -851,6 +933,7 @@
       }
       hint.textContent = apps.length ? "" : "该主机暂无应用，请先在 Foundation Sunshine 中配置。";
       if (fav && Number(fav.hostId) === hid) appSelect.value = String(fav.appId);
+      appSel.refresh();
     }
 
     hostSelect.addEventListener("change", () => { refreshApps(); });
@@ -860,58 +943,151 @@
     }
   }
 
-  function settingsDialog() {
+  function settingsPaneHead(title, desc) {
+    const head = document.createElement("div");
+    head.className = "settings-pane-head";
+    const h = document.createElement("h3");
+    h.textContent = title;
+    const p = document.createElement("p");
+    p.className = "settings-pane-desc";
+    p.textContent = desc;
+    head.append(h, p);
+    return head;
+  }
+
+  function settingsSaveButton(label, onClick, extra) {
+    const foot = document.createElement("div");
+    foot.className = "settings-foot";
+    if (extra) foot.appendChild(extra);
+    const btn = document.createElement("button");
+    btn.className = "btn primary";
+    btn.type = "button";
+    btn.textContent = label;
+    btn.addEventListener("click", onClick);
+    foot.appendChild(btn);
+    return foot;
+  }
+
+  // 设置页为独立视图，左侧竖向 tab 分类；每个 tab 只渲染并保存自己那一类设置
+  function renderSettingsTab(tab) {
+    if (!SETTINGS_TABS.includes(tab)) tab = "stream";
+    currentSettingsTab = tab;
+    for (const key of SETTINGS_TABS) {
+      $("settings-tab-" + key).classList.toggle("active", key === tab);
+      $("settings-pane-" + key).hidden = key !== tab;
+    }
+    const pane = $("settings-pane-" + tab);
+    if (tab === "service") {
+      pollService(); // 服务面板是静态 HTML，只刷新数据，不重建 DOM
+      return;
+    }
+    pane.replaceChildren();
+    if (tab === "stream") renderStreamDefaultsPane(pane);
+    else if (tab === "app") renderAppSettingsPane(pane);
+    else renderAboutPane(pane);
+  }
+
+  function renderStreamDefaultsPane(pane) {
+    const fields = makeStreamFields(state.settings);
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "「主机管理 → 对应主机的设置」可为单台主机单独覆盖这些参数；固定使用 WebSocket，无需额外端口或证书。";
+    pane.append(
+      settingsPaneHead("默认串流设置", "所有主机共用的默认串流参数，发起串流时合并到串流页 URL。"),
+      fields.wrap,
+      hint,
+      settingsSaveButton("保存", async () => {
+        state.settings = { ...state.settings, ...fields.read() };
+        await saveState();
+        renderHosts();
+        render();
+        toast("默认串流设置已保存");
+      })
+    );
+  }
+
+  function renderAppSettingsPane(pane) {
     const s = state.settings;
-    const body = document.createElement("div");
     const form = document.createElement("div");
 
-    const mode = document.createElement("select");
-    for (const [val, label] of [["tab", "浏览器新标签"], ["inline", "应用内窗口"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      mode.appendChild(o);
-    }
-    mode.value = s.defaultOpenMode;
-    form.appendChild(makeField("默认打开方式", mode));
+    const modeSel = makeSelect([["tab", "浏览器新标签"], ["inline", "应用内窗口"]], s.defaultOpenMode);
+    const mode = modeSel.select;
+    form.appendChild(makeField("默认打开方式", modeSel.wrap));
 
-    const sidebar = document.createElement("select");
-    for (const [val, label] of [["hover", "悬停显示（推荐）"], ["always", "常显"]]) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      sidebar.appendChild(o);
-    }
-    sidebar.value = s.sidebarMode === "always" ? "always" : "hover";
-    form.appendChild(makeField("Moonlight 原生控制栏", sidebar));
+    const sidebarSel = makeSelect([["hover", "悬停显示（推荐）"], ["always", "常显"]], s.sidebarMode === "always" ? "always" : "hover");
+    const sidebar = sidebarSel.select;
+    form.appendChild(makeField("Moonlight 原生控制栏", sidebarSel.wrap));
 
-    const fields = makeStreamFields(s);
-    form.appendChild(fields.wrap);
-    body.appendChild(form);
+    const readonly = document.createElement("div");
+    readonly.className = "settings-readonly";
+    readonly.textContent = "WebSocket · 固定";
+    const transportField = makeField("数据传输", readonly);
+    const transportTip = document.createElement("div");
+    transportTip.className = "field-tip";
+    transportTip.textContent = "飞牛统一网关仅转发 HTTP / WebSocket，串流固定走 WebSocket Transport + WebCodecs。";
+    transportField.appendChild(transportTip);
+    form.appendChild(transportField);
 
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = "「悬停显示」使用 Moonlight 自带的隐藏侧边栏按钮设置，鼠标移到屏幕边缘即可唤出。此处为全局默认参数；如需为某台主机单独保存码率、帧率、分辨率等，请到「主机管理」点击该主机的「设置」。固定使用 WebSocket，无需额外端口或证书。";
-    body.appendChild(hint);
+    hint.textContent = "「悬停显示」由 Moonlight 自带的隐藏侧边栏按钮实现，鼠标移到屏幕边缘即可唤出。后端端口、运行状态与重启请在「服务状态」页配置。";
 
-    showModal("设置", body, [
-      { label: "取消", onClick: closeModal },
-      {
-        label: "保存", cls: "primary", onClick: async () => {
-          state.settings = {
-            ...DEFAULT_SETTINGS,
-            defaultOpenMode: mode.value,
-            sidebarMode: sidebar.value,
-            ...fields.read(),
-          };
-          await saveState();
-          renderHosts();
-          render();
-          closeModal();
-          toast("设置已保存");
-        },
-      },
-    ]);
+    const goto = document.createElement("button");
+    goto.className = "btn settings-goto";
+    goto.type = "button";
+    goto.textContent = "前往服务状态";
+    goto.addEventListener("click", () => { currentSettingsTab = "service"; switchView("settings"); });
+
+    pane.append(
+      settingsPaneHead("应用设置", "管理面板与串流窗口的全局行为，不随主机变化。"),
+      form,
+      hint,
+      settingsSaveButton("保存", async () => {
+        state.settings = { ...state.settings, defaultOpenMode: mode.value, sidebarMode: sidebar.value };
+        await saveState();
+        renderHosts();
+        render();
+        toast("应用设置已保存");
+      }, goto)
+    );
+  }
+
+  function renderAboutPane(pane) {
+    const list = document.createElement("div");
+    const rows = [
+      ["应用说明", "Moonlight for fnOS：飞牛 OS 原生 FPK，桌面图标直达管理面板，通过统一网关把局域网 Sunshine / Foundation Sunshine 串流到外部浏览器。"],
+      ["编写声明", "本项目由 AI 编写（WorkBuddy / 腾讯混元 Hy），架构与实现决策由项目维护者人工审查与确认。"],
+      ["开源许可", "GPL-3.0-or-later；基于 moonlight-web-stream、moonlight-common-rust / moonlight-common-c 等上游开源项目构建，许可证、第三方归属与修改记录随安装包一并分发。"],
+    ];
+    for (const [key, val] of rows) {
+      const item = document.createElement("div");
+      item.className = "about-item";
+      const k = document.createElement("div");
+      k.className = "about-key";
+      k.textContent = key;
+      const v = document.createElement("div");
+      v.className = "about-val";
+      v.textContent = val;
+      item.append(k, v);
+      list.appendChild(item);
+    }
+    const linkItem = document.createElement("div");
+    linkItem.className = "about-item";
+    const linkKey = document.createElement("div");
+    linkKey.className = "about-key";
+    linkKey.textContent = "项目地址";
+    const linkVal = document.createElement("div");
+    linkVal.className = "about-val";
+    const a = document.createElement("a");
+    a.className = "about-link";
+    a.textContent = "github.com/mqawa/moonlight-fnos";
+    a.href = "https://github.com/mqawa/moonlight-fnos";
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    linkVal.appendChild(a);
+    linkItem.append(linkKey, linkVal);
+    list.appendChild(linkItem);
+    pane.append(settingsPaneHead("关于", "项目信息与开源声明。"), list);
   }
 
   function hostSettingsDialog(host) {
@@ -1083,8 +1259,10 @@
   $("btn-sessions").addEventListener("click", () => { pollStreams(); sessionsDialog(); });
   $("btn-home").addEventListener("click", () => switchView("panel"));
   $("btn-hosts").addEventListener("click", () => switchView(currentView === "hosts" ? "panel" : "hosts"));
-  $("btn-settings").addEventListener("click", settingsDialog);
-  $("btn-service").addEventListener("click", () => switchView(currentView === "service" ? "panel" : "service"));
+  $("btn-settings").addEventListener("click", () => switchView(currentView === "settings" ? "panel" : "settings"));
+  for (const key of SETTINGS_TABS) {
+    $("settings-tab-" + key).addEventListener("click", () => renderSettingsTab(key));
+  }
   $("btn-service-refresh").addEventListener("click", () => { pollService(); toast("已刷新"); });
   $("btn-service-restart").addEventListener("click", () => serviceAction({ action: "restart" }, "后端已重启"));
   $("service-port").addEventListener("input", () => { servicePortTouched = true; });
@@ -1112,7 +1290,7 @@
     render();
     if (typeof setInterval === "function") {
       setInterval(pollStreams, 2000);
-      setInterval(() => { if (currentView === "service") pollService(); }, 5000);
+      setInterval(() => { if (currentView === "settings" && currentSettingsTab === "service") pollService(); }, 5000);
     }
   })();
 })();

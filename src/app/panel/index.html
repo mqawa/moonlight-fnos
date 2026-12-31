@@ -18,7 +18,6 @@
       <button id="btn-home" class="btn primary" type="button">主页</button>
       <button id="btn-hosts" class="btn" type="button">主机管理</button>
       <button id="btn-settings" class="btn" type="button">设置</button>
-      <button id="btn-service" class="btn" type="button">服务状态</button>
     </div>
   </header>
 
@@ -54,34 +53,52 @@
       </div>
     </section>
 
-    <section id="view-service" hidden>
+    <section id="view-settings" hidden>
       <div class="section-head">
-        <h2>服务状态</h2>
-        <div class="section-actions">
-          <button id="btn-service-refresh" class="btn" type="button">刷新</button>
-          <button id="btn-service-restart" class="btn" type="button">重启后端</button>
-        </div>
+        <h2>设置</h2>
       </div>
-      <div class="service-card">
-        <div class="service-status">
-          <span id="service-dot" class="service-dot"></span>
-          <span id="service-state-text">正在读取…</span>
+      <div class="settings-layout">
+        <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
+          <button id="settings-tab-stream" class="settings-tab active" type="button">默认串流设置</button>
+          <button id="settings-tab-app" class="settings-tab" type="button">应用设置</button>
+          <button id="settings-tab-service" class="settings-tab" type="button">服务状态</button>
+          <button id="settings-tab-about" class="settings-tab" type="button">关于</button>
+        </nav>
+        <div class="settings-panes">
+          <section id="settings-pane-stream" class="settings-pane"></section>
+          <section id="settings-pane-app" class="settings-pane" hidden></section>
+          <section id="settings-pane-about" class="settings-pane" hidden></section>
+          <section id="settings-pane-service" class="settings-pane settings-pane-static" hidden>
+            <div class="section-head">
+              <h2>服务状态</h2>
+              <div class="section-actions">
+                <button id="btn-service-refresh" class="btn" type="button">刷新</button>
+                <button id="btn-service-restart" class="btn" type="button">重启后端</button>
+              </div>
+            </div>
+            <div class="service-card">
+              <div class="service-status">
+                <span id="service-dot" class="service-dot"></span>
+                <span id="service-state-text">正在读取…</span>
+              </div>
+              <div id="service-meta" class="service-meta"></div>
+            </div>
+            <div class="service-card">
+              <div class="service-port-row">
+                <div class="field">
+                  <label>后端监听端口</label>
+                  <input id="service-port" type="number" min="1" max="65535" step="1" value="8080" />
+                </div>
+                <button id="btn-service-port" class="btn primary" type="button">保存并重启</button>
+              </div>
+              <p class="hint">仅内部回环端口（127.0.0.1），外部访问仍走飞牛统一网关。修改后会自动重启后端，当前串流会中断；请避开系统端口 22 / 445 / 2049 / 5005 / 5006 / 5666 / 5667 / 8000。</p>
+            </div>
+            <div class="service-card">
+              <h3>最近日志</h3>
+              <pre id="service-log" class="service-log"></pre>
+            </div>
+          </section>
         </div>
-        <div id="service-meta" class="service-meta"></div>
-      </div>
-      <div class="service-card">
-        <div class="service-port-row">
-          <div class="field">
-            <label>后端监听端口</label>
-            <input id="service-port" type="number" min="1" max="65535" step="1" value="8080" />
-          </div>
-          <button id="btn-service-port" class="btn primary" type="button">保存并重启</button>
-        </div>
-        <p class="hint">仅内部回环端口（127.0.0.1），外部访问仍走飞牛统一网关。修改后会自动重启后端，当前串流会中断；请避开系统端口 22 / 445 / 2049 / 5005 / 5006 / 5666 / 5667 / 8000。</p>
-      </div>
-      <div class="service-card">
-        <h3>最近日志</h3>
-        <pre id="service-log" class="service-log"></pre>
       </div>
     </section>
   </main>

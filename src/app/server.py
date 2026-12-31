@@ -5,6 +5,7 @@ import asyncio
 import json
 import mimetypes
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -19,7 +20,6 @@ SOCKET_PATH = os.environ["SOCKET_PATH"]
 BACKEND_HOST = os.environ.get("BACKEND_HOST", "127.0.0.1")
 DEFAULT_BACKEND_PORT = int(os.environ.get("BACKEND_PORT", "8080"))
 SERVICE_CONFIG = os.path.join(os.path.dirname(PANEL_DATA), "service.json")
-SERVICE_MAIN = os.environ.get("SERVICE_MAIN", "")
 GATEWAY_USER_HEADER = os.environ.get("GATEWAY_USER_HEADER", "X-Trim-Userid").lower()
 FORWARDED_USER_HEADER = "X-Forwarded-User"
 
@@ -173,19 +173,140 @@ def service_snapshot():
     }
 
 
-async def restart_backend_service():
-    if not SERVICE_MAIN:
-        raise OSError("未配置服务控制脚本")
-    proc = await asyncio.create_subprocess_exec(
-        "/bin/bash", SERVICE_MAIN, "restart-backend",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+def append_log(msg):
     try:
-        _, err = await asyncio.wait_for(proc.communicate(), timeout=50)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise OSError("重启后端超时")
-    if proc.returncode != 0:
-        raise OSError("重启后端失败: " + (err or b"").decode("utf-8", "replace")[:200])
+        with open(pkgvar_path("app.log"), "a", encoding="utf-8") as fp:
+            fp.write("%s - %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except OSError:
+        pass
+
+
+def sync_config_port(port):
+    """把后端 config.json 的 bind_address 同步到指定端口，其余字段保留。"""
+    path = pkgvar_path("server/config.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fp:
+            cfg = json.load(fp)
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except (OSError, ValueError):
+        cfg = {}
+    pkgvar = os.path.dirname(PANEL_DATA)
+    cfg["data_storage"] = {
+        "type": "json",
+        "path": os.path.join(pkgvar, "server", "data.json"),
+        "session_expiration_check_interval": {"secs": 300, "nanos": 0},
+    }
+    ws = cfg.setdefault("web_server", {})
+    ws["bind_address"] = "%s:%d" % (BACKEND_HOST, port)
+    ws.setdefault("url_path_prefix", PREFIX)
+    ws.setdefault("first_login_create_admin", True)
+    ws.setdefault("first_login_assign_global_hosts", True)
+    fh = ws.setdefault("forwarded_header", {})
+    fh.setdefault("username_header", FORWARDED_USER_HEADER)
+    fh.setdefault("auto_create_missing_user", True)
+    fh.setdefault("ignore_case", False)
+    cfg.setdefault("moonlight", {"default_http_port": 47989, "pair_device_name": "moonlight-fnos"})
+    cfg.setdefault("log", {"level_filter": "Info"})
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".config-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(cfg, fp, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_service_pids(backend_pid, adapter_pid):
+    lines = [str(backend_pid)] if backend_pid else []
+    if adapter_pid:
+        lines.append(str(adapter_pid))
+    with open(pkgvar_path("app.pid"), "w", encoding="utf-8") as fp:
+        fp.write("\n".join(lines) + ("\n" if lines else ""))
+
+
+async def stop_pid(pid):
+    if not pid_alive(pid):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(20):
+        if not pid_alive(pid):
+            return
+        await asyncio.sleep(0.5)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+async def start_backend_process(port):
+    app_dest = os.path.dirname(SOCKET_PATH)
+    backend_bin = os.path.join(app_dest, "runtime", "web-server")
+    config_path = pkgvar_path("server/config.json")
+    runtime_dir = os.path.join(app_dest, "runtime")
+    if not os.path.isfile(backend_bin):
+        raise OSError("后端二进制不存在: " + backend_bin)
+    env = os.environ.copy()
+    env["BIND_ADDRESS"] = "%s:%d" % (BACKEND_HOST, port)
+    env["PATH_PREFIX"] = PREFIX
+    env["FORWARDED_HEADER"] = FORWARDED_USER_HEADER
+    env["PATH"] = "/var/apps/python312/target/bin:" + env.get("PATH", "")
+    try:
+        out = open(pkgvar_path("app.log"), "a", encoding="utf-8")
+    except OSError:
+        out = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            backend_bin, "--config-path", config_path,
+            cwd=runtime_dir, env=env,
+            stdout=out if out else asyncio.subprocess.DEVNULL,
+            stderr=out if out else asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+    finally:
+        if out:
+            out.close()
+    for _ in range(30):
+        if not pid_alive(proc.pid):
+            break
+        if port_reachable(port):
+            return proc.pid
+        await asyncio.sleep(0.5)
+    await stop_pid(proc.pid)
+    return None
+
+
+async def restart_backend_service(port=None):
+    """只重启 web-server 后端，适配层保持存活（绝不调用 cmd/main stop_app）。
+
+    不依赖 ${TRIM_APPDEST}/cmd/main（部分安装方式下生命周期脚本不在该路径），
+    由适配层自行管理 PID 与 config.json；新端口失败时回退到原端口，
+    且调用方只在成功后才写 service.json，避免"配置已切、后端没起"导致服务不可用。
+    """
+    old_port = backend_port()
+    target = port if port is not None else old_port
+    old_backend, adapter = read_service_pids()
+    append_log("Restarting backend on port %d (old pid=%s)..." % (target, old_backend))
+    sync_config_port(target)
+    await stop_pid(old_backend)
+    new_pid = await start_backend_process(target)
+    if new_pid:
+        write_service_pids(new_pid, adapter)
+        append_log("Backend restarted (backend=%s adapter=%s port=%d)" % (new_pid, adapter, target))
+        return
+    sync_config_port(old_port)
+    fallback_pid = await start_backend_process(old_port)
+    write_service_pids(fallback_pid, adapter)
+    append_log("Backend failed on port %d, rolled back to %d (pid=%s)" % (target, old_port, fallback_pid))
+    if fallback_pid:
+        raise OSError("后端在 %d 端口启动失败，已回退到 %d" % (target, old_port))
+    raise OSError("后端重启失败，且原端口 %d 也无法启动" % old_port)
 
 
 def session_owner(headers):
@@ -398,8 +519,9 @@ async def serve_panel_api(method, path, body, writer, owner, target):
                     port = int(req["port"])
                     if not (1 <= port <= 65535) or port in SERVICE_RESERVED_PORTS:
                         raise ValueError("端口不可用（1-65535，且不能是系统保留端口）")
+                    # 先重启后端，成功后才切 service.json；失败时配置与后端都保持原端口
+                    await restart_backend_service(port)
                     write_service_config(port)
-                    await restart_backend_service()
                 else:
                     raise ValueError("unknown action")
                 payload = json.dumps({"ok": True, "port": backend_port()}, ensure_ascii=False).encode("utf-8")
