@@ -1,5 +1,6 @@
 ﻿param(
     [string]$Version,
+    [string]$BaseVersion,
     [switch]$KeepVersion,
     [int]$Build,
     [string]$Fnpack
@@ -53,13 +54,19 @@ function Resolve-Fnpack {
 }
 
 $current = Get-ManifestValue "version"
+$manifestOriginal = $current
 # fnpack 强制校验版本格式为 x.y.z 或 x.y.z-<整数>，内部后缀因此使用 -<buildNo>
-$semanticBase = ($current -split '-', 2)[0]
-Write-Host "manifest 语义版本：$semanticBase（当前完整值：$current）"
-
 if ($Version -and $KeepVersion) {
     throw "不能同时使用 -Version 和 -KeepVersion"
 }
+if ($BaseVersion -and $Version) {
+    throw "不能同时使用 -BaseVersion 和 -Version"
+}
+if ($BaseVersion -and $BaseVersion.Trim() -notmatch '^\d+\.\d+\.\d+$') {
+    throw "-BaseVersion 格式应为 x.y.z，例如 0.2.0；实际输入：$BaseVersion"
+}
+$semanticBase = if ($BaseVersion) { $BaseVersion.Trim() } else { ($current -split '-', 2)[0] }
+Write-Host "manifest 语义版本：$(($current -split '-', 2)[0])（当前完整值：$current；本次内部基线：$semanticBase）"
 
 $platform = Get-ManifestValue "platform"
 $osMinVersion = Get-ManifestValue "os_min_version"
@@ -98,7 +105,7 @@ if ($Version) {
         Set-ManifestVersion $fullVersion
         $manifestChanged = $true
     }
-    Write-Host "构建类型：内部版本（语义版本保持 $semanticBase，内部 build $buildNo；fnpack 仅允许 -<整数> 后缀）"
+    Write-Host "构建类型：内部版本（本次内部基线 $semanticBase，内部 build $buildNo；打包后 manifest 恢复原值 $manifestOriginal）"
 }
 
 $output = Join-Path $distDir ("{0}_{1}_{2}.fpk" -f $appName, $fullVersion, $platform)
@@ -143,7 +150,7 @@ try {
     Pop-Location
     # 内部构建结束后把 manifest 恢复到语义版本，避免仓库里出现内部后缀
     if (-not $Version -and $manifestChanged) {
-        Set-ManifestVersion $semanticBase
-        Write-Host "manifest 已恢复为语义版本：$semanticBase"
+        Set-ManifestVersion $manifestOriginal
+        Write-Host "manifest 已恢复为原语义版本：$manifestOriginal"
     }
 }

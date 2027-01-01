@@ -30,13 +30,15 @@
     sidebarMode: "hover",
   };
 
-  let state = { settings: { ...DEFAULT_SETTINGS }, hostSettings: {}, favorites: [] };
+  let state = { settings: { ...DEFAULT_SETTINGS }, hostSettings: {}, favorites: [], defaultApps: {} };
   let hosts = [];
   let hostDetails = {};
   let appsCache = {};
   const SETTINGS_TABS = ["stream", "app", "service", "about"];
   let currentView = "panel";
   let currentSettingsTab = "stream";
+  let appsHostId = null;
+  let appsHostName = "";
   let pairAbort = null;
   let activeStreams = [];
   let currentInlineSid = null;
@@ -50,8 +52,15 @@
   const hostGrid = $("host-grid");
   const hostEmpty = $("host-empty");
   const viewPanel = $("view-panel");
+  const viewMachines = $("view-machines");
+  const viewApps = $("view-apps");
   const viewHosts = $("view-hosts");
   const viewSettings = $("view-settings");
+  const dockIndicator = $("dock-indicator");
+  const machineGrid = $("machine-grid");
+  const machineEmpty = $("machine-empty");
+  const appsGrid = $("apps-grid");
+  const appsEmpty = $("apps-empty");
   const modal = $("modal");
   const dialogTitle = $("dialog-title");
   const dialogBody = $("dialog-body");
@@ -78,6 +87,7 @@
           settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
           hostSettings: (data.hostSettings && typeof data.hostSettings === "object") ? data.hostSettings : {},
           favorites: Array.isArray(data.favorites) ? data.favorites : [],
+          defaultApps: (data.defaultApps && typeof data.defaultApps === "object") ? data.defaultApps : {},
         };
       }
     } catch (err) {
@@ -265,11 +275,13 @@
   function render() {
     grid.replaceChildren();
     empty.hidden = state.favorites.length > 0;
+    $("fav-count").textContent = String(state.favorites.length);
     const modeLabel = { tab: "新标签", inline: "应用内" };
 
-    for (const fav of state.favorites) {
+    state.favorites.forEach((fav, i) => {
       const card = document.createElement("div");
       card.className = "card";
+      card.style.setProperty("--i", String(i));
       card.tabIndex = 0;
       card.title = fav.name;
 
@@ -318,7 +330,184 @@
         }
       });
       grid.appendChild(card);
+    });
+  }
+
+  // 主页主区：显示全部主机（沿用大图标卡片），点击进入应用选择页或直接走默认应用
+  function renderMachines() {
+    machineGrid.replaceChildren();
+    machineEmpty.hidden = hosts.length > 0;
+    hosts.forEach((h, i) => {
+      const card = document.createElement("div");
+      card.className = "card machine-card";
+      card.style.setProperty("--i", String(i));
+      card.tabIndex = 0;
+      card.title = h.name || ("主机 " + h.host_id);
+
+      const icon = document.createElement("div");
+      icon.className = "card-icon";
+      icon.textContent = (h.name || "M").slice(0, 1).toUpperCase();
+
+      const name = document.createElement("div");
+      name.className = "card-name";
+      name.textContent = h.name || ("主机 " + h.host_id);
+
+      const sub = document.createElement("div");
+      sub.className = "card-sub";
+      const d = hostDetails[h.host_id];
+      const ip = (d && d.address) || h.address || "";
+      sub.textContent = ip || (isPaired(h) ? "已配对" : "待配对");
+
+      const menu = document.createElement("button");
+      menu.className = "card-menu";
+      menu.type = "button";
+      menu.textContent = "⋮";
+      menu.title = "操作";
+      menu.addEventListener("click", (e) => {
+        e.stopPropagation();
+        machineMenu(h);
+      });
+
+      card.append(icon, name, sub, menu);
+      if (state.defaultApps[String(h.host_id)]) {
+        const badge = document.createElement("span");
+        badge.className = "card-badge";
+        badge.textContent = "默认";
+        card.appendChild(badge);
+      }
+      if (!isOnline(h)) {
+        const off = document.createElement("span");
+        off.className = "card-mode";
+        off.textContent = "离线";
+        card.appendChild(off);
+      }
+
+      card.addEventListener("click", () => openMachine(h));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openMachine(h); }
+      });
+      machineGrid.appendChild(card);
+    });
+  }
+
+  function launchApp(host, app) {
+    launchStream({
+      hostId: host.host_id,
+      appId: app.app_id,
+      name: app.title || ("应用 " + app.app_id),
+      subtitle: host.name || "",
+    });
+  }
+
+  // 强制进入应用选择页（不走默认跳过），供设了默认的主机修改/取消星标
+  async function openMachineApps(host) {
+    appsHostId = host.host_id;
+    appsHostName = host.name || ("主机 " + host.host_id);
+    switchView("apps");
+    await renderApps();
+  }
+
+  async function openMachine(host) {
+    appsHostId = host.host_id;
+    appsHostName = host.name || ("主机 " + host.host_id);
+    const def = state.defaultApps[String(host.host_id)];
+    if (def) {
+      const apps = await loadApps(host.host_id);
+      const app = apps.find((a) => String(a.app_id) === String(def));
+      if (app) { launchApp(host, app); return; }
     }
+    await openMachineApps(host);
+  }
+
+  function machineMenu(host) {
+    const box = document.createElement("div");
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = host.name || ("主机 " + host.host_id);
+    box.appendChild(hint);
+
+    const buttons = [];
+    if (state.defaultApps[String(host.host_id)]) {
+      buttons.push({
+        label: "清除默认应用",
+        onClick: async () => {
+          delete state.defaultApps[String(host.host_id)];
+          await saveState();
+          renderMachines();
+          closeModal();
+          toast("已取消默认，恢复每次选择");
+        },
+      });
+    }
+    buttons.push({
+      label: "选择串流内容",
+      cls: "primary",
+      onClick: async () => { closeModal(); await openMachineApps(host); },
+    });
+    showModal("主机操作", box, buttons);
+  }
+
+  async function renderApps() {
+    appsGrid.replaceChildren();
+    $("apps-title").textContent = appsHostName;
+    $("apps-hint").textContent = "点击卡片开始串流；星标设默认（再点一次取消），设默认后点主机直接串流。";
+    const apps = await loadApps(appsHostId);
+    appsEmpty.hidden = apps.length > 0;
+    const def = state.defaultApps[String(appsHostId)];
+    apps.forEach((app, i) => {
+      const card = document.createElement("div");
+      card.className = "card app-card";
+      card.style.setProperty("--i", String(i));
+      card.tabIndex = 0;
+      card.title = app.title || ("应用 " + app.app_id);
+
+      const icon = document.createElement("div");
+      icon.className = "card-icon";
+      const img = document.createElement("img");
+      img.src = API + "/app/image?host_id=" + encodeURIComponent(appsHostId) + "&app_id=" + encodeURIComponent(app.app_id);
+      img.alt = "";
+      img.loading = "lazy";
+      img.onerror = () => { icon.textContent = (app.title || "?").slice(0, 1).toUpperCase(); };
+      icon.appendChild(img);
+
+      const name = document.createElement("div");
+      name.className = "card-name";
+      name.textContent = app.title || ("应用 " + app.app_id);
+      const sub = document.createElement("div");
+      sub.className = "card-sub";
+      sub.textContent = appsHostName;
+
+      const star = document.createElement("button");
+      const isDefault = String(app.app_id) === String(def);
+      star.className = "app-default" + (isDefault ? " set" : "");
+      star.type = "button";
+      star.textContent = isDefault ? "★" : "☆";
+      star.title = isDefault ? "取消默认（恢复每次选择）" : "设为默认（跳过选择页）";
+      star.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const key = String(appsHostId);
+        if (isDefault) delete state.defaultApps[key];
+        else state.defaultApps[key] = app.app_id;
+        await saveState();
+        await renderApps();
+        renderMachines();
+        toast(isDefault ? "已取消默认，恢复每次选择" : "已设为默认串流内容");
+      });
+
+      card.append(icon, name, sub, star);
+      card.addEventListener("click", () => {
+        const host = hosts.find((x) => x.host_id === appsHostId) || { host_id: appsHostId, name: appsHostName };
+        launchApp(host, app);
+      });
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          const host = hosts.find((x) => x.host_id === appsHostId) || { host_id: appsHostId, name: appsHostName };
+          launchApp(host, app);
+        }
+      });
+      appsGrid.appendChild(card);
+    });
   }
 
   function renderHosts() {
@@ -415,19 +604,34 @@
   async function refreshAll() {
     await loadHosts();
     renderHosts();
+    renderMachines();
     render();
+  }
+
+  // 竖向选择是滑动：高亮块由 --dock-index 驱动 translateY，在各项之间平滑移动
+  // 顺序对应 dock DOM：0 收藏 / 1 全部主机 / 2 主机管理 / 3 设置（活动串流仅弹窗、不参与索引）
+  const DOCK_ORDER = [["panel", "btn-home"], ["machines", "btn-machines"], ["hosts", "btn-hosts"], ["settings", "btn-settings"]];
+  function setDockActive(view) {
+    // 应用选择页从「全部主机」进入，归属索引 1
+    const activeView = view === "apps" ? "machines" : view;
+    const idx = Math.max(0, DOCK_ORDER.findIndex(([key]) => key === activeView));
+    dockIndicator.style.setProperty("--dock-index", String(idx));
+    for (const [key, id] of DOCK_ORDER) {
+      $(id).classList.toggle("active", key === activeView);
+      $(id).classList.toggle("primary", key === activeView);
+    }
   }
 
   function switchView(view) {
     closeInline();
     currentView = view;
     viewPanel.hidden = view !== "panel";
+    viewMachines.hidden = view !== "machines";
+    viewApps.hidden = view !== "apps";
     viewHosts.hidden = view !== "hosts";
     viewSettings.hidden = view !== "settings";
-    $("btn-home").classList.toggle("primary", view === "panel");
-    $("btn-hosts").classList.toggle("primary", view === "hosts");
-    $("btn-settings").classList.toggle("primary", view === "settings");
-    if (view === "hosts") refreshAll();
+    setDockActive(view);
+    if (view === "hosts" || view === "machines") refreshAll();
     if (view === "settings") renderSettingsTab(currentSettingsTab);
   }
 
@@ -968,7 +1172,7 @@
     return foot;
   }
 
-  // 设置页为独立视图，左侧竖向 tab 分类；每个 tab 只渲染并保存自己那一类设置
+  // 设置页为独立视图，顶部横向 tab 分类；每个 tab 只渲染并保存自己那一类设置
   function renderSettingsTab(tab) {
     if (!SETTINGS_TABS.includes(tab)) tab = "stream";
     currentSettingsTab = tab;
@@ -1056,7 +1260,7 @@
     const list = document.createElement("div");
     const rows = [
       ["应用说明", "Moonlight for fnOS：飞牛 OS 原生 FPK，桌面图标直达管理面板，通过统一网关把局域网 Sunshine / Foundation Sunshine 串流到外部浏览器。"],
-      ["编写声明", "本项目由 AI 编写（WorkBuddy / 腾讯混元 Hy），架构与实现决策由项目维护者人工审查与确认。"],
+      ["编写声明", "本项目由 AI 编写，架构与实现决策由项目维护者人工审查与确认。"],
       ["开源许可", "GPL-3.0-or-later；基于 moonlight-web-stream、moonlight-common-rust / moonlight-common-c 等上游开源项目构建，许可证、第三方归属与修改记录随安装包一并分发。"],
     ];
     for (const [key, val] of rows) {
@@ -1256,10 +1460,12 @@
     ]);
   }
 
-  $("btn-sessions").addEventListener("click", () => { pollStreams(); sessionsDialog(); });
-  $("btn-home").addEventListener("click", () => switchView("panel"));
-  $("btn-hosts").addEventListener("click", () => switchView(currentView === "hosts" ? "panel" : "hosts"));
-  $("btn-settings").addEventListener("click", () => switchView(currentView === "settings" ? "panel" : "settings"));
+  // 点击后主动释放焦点，避免焦点残留让导航栏看似仍被激活
+  function blurEl(el) { if (el && typeof el.blur === "function") el.blur(); }
+  $("btn-sessions").addEventListener("click", () => { blurEl($("btn-sessions")); pollStreams(); sessionsDialog(); });
+  for (const [key, id] of DOCK_ORDER) {
+    $(id).addEventListener("click", () => { blurEl($(id)); switchView(key); });
+  }
   for (const key of SETTINGS_TABS) {
     $("settings-tab-" + key).addEventListener("click", () => renderSettingsTab(key));
   }
@@ -1273,6 +1479,14 @@
   });
   $("btn-add").addEventListener("click", () => favoriteDialog(null));
   $("btn-empty-add").addEventListener("click", () => favoriteDialog(null));
+  $("btn-machine-refresh").addEventListener("click", () => { refreshAll(); toast("已刷新"); });
+  $("btn-machine-empty-add").addEventListener("click", addHostDialog);
+  $("btn-apps-back").addEventListener("click", () => switchView("machines"));
+  $("btn-apps-refresh").addEventListener("click", () => {
+    if (appsHostId != null) delete appsCache[appsHostId];
+    renderApps();
+    toast("已刷新");
+  });
   $("btn-host-refresh").addEventListener("click", () => { refreshAll(); toast("已刷新"); });
   $("btn-host-add").addEventListener("click", addHostDialog);
   $("btn-host-empty-add").addEventListener("click", addHostDialog);
@@ -1287,7 +1501,9 @@
   (async () => {
     await Promise.all([loadState(), loadHosts(), pollStreams()]);
     renderHosts();
+    renderMachines();
     render();
+    setDockActive(currentView);
     if (typeof setInterval === "function") {
       setInterval(pollStreams, 2000);
       setInterval(() => { if (currentView === "settings" && currentSettingsTab === "service") pollService(); }, 5000);

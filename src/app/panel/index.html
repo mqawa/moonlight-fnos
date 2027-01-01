@@ -8,23 +8,58 @@
   <link rel="stylesheet" href="/app/moonlight/panel/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark"></span>
-      <span>Moonlight</span>
-    </div>
-    <div class="actions">
-      <button id="btn-sessions" class="btn" type="button" hidden><span>活动串流</span><span id="session-count" class="count">0</span></button>
-      <button id="btn-home" class="btn primary" type="button">主页</button>
-      <button id="btn-hosts" class="btn" type="button">主机管理</button>
-      <button id="btn-settings" class="btn" type="button">设置</button>
-    </div>
-  </header>
+  <nav id="dock" class="dock" aria-label="主导航">
+    <span id="dock-indicator" class="dock-indicator" aria-hidden="true"></span>
+    <button id="btn-home" class="dock-item active" type="button" title="收藏" aria-label="收藏">
+      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+      </svg>
+      <span class="dock-label">收藏</span>
+    </button>
+    <button id="btn-machines" class="dock-item" type="button" title="全部主机" aria-label="全部主机">
+      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="20" height="14" x="2" y="3" rx="2" />
+        <line x1="8" x2="16" y1="21" y2="21" />
+        <line x1="12" x2="12" y1="17" y2="21" />
+      </svg>
+      <span class="dock-label">全部主机</span>
+    </button>
+    <button id="btn-hosts" class="dock-item" type="button" title="主机管理" aria-label="主机管理">
+      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="20" height="8" x="2" y="2" rx="2" ry="2" />
+        <rect width="20" height="8" x="2" y="14" rx="2" ry="2" />
+        <line x1="6" x2="6.01" y1="6" y2="6" />
+        <line x1="6" x2="6.01" y1="18" y2="18" />
+      </svg>
+      <span class="dock-label">主机管理</span>
+    </button>
+    <button id="btn-settings" class="dock-item" type="button" title="设置" aria-label="设置">
+      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="21" x2="14" y1="4" y2="4" />
+        <line x1="10" x2="3" y1="4" y2="4" />
+        <line x1="21" x2="12" y1="12" y2="12" />
+        <line x1="8" x2="3" y1="12" y2="12" />
+        <line x1="21" x2="16" y1="20" y2="20" />
+        <line x1="12" x2="3" y1="20" y2="20" />
+        <line x1="14" x2="14" y1="2" y2="6" />
+        <line x1="8" x2="8" y1="10" y2="14" />
+        <line x1="16" x2="16" y1="18" y2="22" />
+      </svg>
+      <span class="dock-label">设置</span>
+    </button>
+    <button id="btn-sessions" class="dock-item" type="button" title="活动串流" aria-label="活动串流" hidden>
+      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+      </svg>
+      <span class="dock-label">活动串流</span>
+      <span id="session-count" class="count">0</span>
+    </button>
+  </nav>
 
   <main class="content">
-    <section id="view-panel">
+    <section id="view-panel" class="view">
       <div class="section-head">
-        <h2>主页</h2>
+        <h2>收藏 <span id="fav-count" class="fav-count">0</span></h2>
         <div class="section-actions">
           <button id="btn-add" class="btn primary" type="button">添加收藏</button>
         </div>
@@ -37,7 +72,45 @@
       </div>
     </section>
 
-    <section id="view-hosts" hidden>
+    <section id="view-machines" class="view" hidden>
+      <div class="section-head">
+        <h2>全部主机</h2>
+        <div class="section-actions">
+          <button id="btn-machine-refresh" class="btn" type="button">刷新</button>
+        </div>
+      </div>
+      <div id="machine-grid" class="grid"></div>
+      <div id="machine-empty" class="empty" hidden>
+        <div class="empty-icon"></div>
+        <p>还没有添加主机</p>
+        <button id="btn-machine-empty-add" class="btn primary" type="button">添加主机</button>
+      </div>
+    </section>
+
+    <section id="view-apps" class="view" hidden>
+      <div class="section-head apps-head">
+        <div class="section-actions apps-back-slot">
+          <button id="btn-apps-back" class="btn btn-back" type="button" title="返回全部主机" aria-label="返回全部主机">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 12H5" />
+              <path d="m12 19-7-7 7-7" />
+            </svg>
+          </button>
+        </div>
+        <h2 id="apps-title">选择串流内容</h2>
+        <div class="section-actions apps-refresh-slot">
+          <button id="btn-apps-refresh" class="btn" type="button">刷新</button>
+        </div>
+      </div>
+      <p id="apps-hint" class="hint"></p>
+      <div id="apps-grid" class="grid"></div>
+      <div id="apps-empty" class="empty" hidden>
+        <div class="empty-icon"></div>
+        <p>该主机暂无可串流的应用</p>
+      </div>
+    </section>
+
+    <section id="view-hosts" class="view" hidden>
       <div class="section-head">
         <h2>主机管理</h2>
         <div class="section-actions">
@@ -53,52 +126,50 @@
       </div>
     </section>
 
-    <section id="view-settings" hidden>
+    <section id="view-settings" class="view" hidden>
       <div class="section-head">
         <h2>设置</h2>
       </div>
-      <div class="settings-layout">
-        <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
-          <button id="settings-tab-stream" class="settings-tab active" type="button">默认串流设置</button>
-          <button id="settings-tab-app" class="settings-tab" type="button">应用设置</button>
-          <button id="settings-tab-service" class="settings-tab" type="button">服务状态</button>
-          <button id="settings-tab-about" class="settings-tab" type="button">关于</button>
-        </nav>
-        <div class="settings-panes">
-          <section id="settings-pane-stream" class="settings-pane"></section>
-          <section id="settings-pane-app" class="settings-pane" hidden></section>
-          <section id="settings-pane-about" class="settings-pane" hidden></section>
-          <section id="settings-pane-service" class="settings-pane settings-pane-static" hidden>
-            <div class="section-head">
-              <h2>服务状态</h2>
-              <div class="section-actions">
-                <button id="btn-service-refresh" class="btn" type="button">刷新</button>
-                <button id="btn-service-restart" class="btn" type="button">重启后端</button>
+      <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
+        <button id="settings-tab-stream" class="settings-tab active" type="button">默认串流设置</button>
+        <button id="settings-tab-app" class="settings-tab" type="button">应用设置</button>
+        <button id="settings-tab-service" class="settings-tab" type="button">服务状态</button>
+        <button id="settings-tab-about" class="settings-tab" type="button">关于</button>
+      </nav>
+      <div class="settings-panes">
+        <section id="settings-pane-stream" class="settings-pane"></section>
+        <section id="settings-pane-app" class="settings-pane" hidden></section>
+        <section id="settings-pane-about" class="settings-pane" hidden></section>
+        <section id="settings-pane-service" class="settings-pane settings-pane-static" hidden>
+          <div class="section-head">
+            <h2>服务状态</h2>
+            <div class="section-actions">
+              <button id="btn-service-refresh" class="btn" type="button">刷新</button>
+              <button id="btn-service-restart" class="btn" type="button">重启后端</button>
+            </div>
+          </div>
+          <div class="service-card">
+            <div class="service-status">
+              <span id="service-dot" class="service-dot"></span>
+              <span id="service-state-text">正在读取…</span>
+            </div>
+            <div id="service-meta" class="service-meta"></div>
+          </div>
+          <div class="service-card">
+            <div class="service-port-row">
+              <div class="field">
+                <label>后端监听端口</label>
+                <input id="service-port" type="number" min="1" max="65535" step="1" value="8080" />
               </div>
+              <button id="btn-service-port" class="btn primary" type="button">保存并重启</button>
             </div>
-            <div class="service-card">
-              <div class="service-status">
-                <span id="service-dot" class="service-dot"></span>
-                <span id="service-state-text">正在读取…</span>
-              </div>
-              <div id="service-meta" class="service-meta"></div>
-            </div>
-            <div class="service-card">
-              <div class="service-port-row">
-                <div class="field">
-                  <label>后端监听端口</label>
-                  <input id="service-port" type="number" min="1" max="65535" step="1" value="8080" />
-                </div>
-                <button id="btn-service-port" class="btn primary" type="button">保存并重启</button>
-              </div>
-              <p class="hint">仅内部回环端口（127.0.0.1），外部访问仍走飞牛统一网关。修改后会自动重启后端，当前串流会中断；请避开系统端口 22 / 445 / 2049 / 5005 / 5006 / 5666 / 5667 / 8000。</p>
-            </div>
-            <div class="service-card">
-              <h3>最近日志</h3>
-              <pre id="service-log" class="service-log"></pre>
-            </div>
-          </section>
-        </div>
+            <p class="hint">仅内部回环端口（127.0.0.1），外部访问仍走飞牛统一网关。修改后会自动重启后端，当前串流会中断；请避开系统端口 22 / 445 / 2049 / 5005 / 5006 / 5666 / 5667 / 8000。</p>
+          </div>
+          <div class="service-card">
+            <h3>最近日志</h3>
+            <pre id="service-log" class="service-log"></pre>
+          </div>
+        </section>
       </div>
     </section>
   </main>
