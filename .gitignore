@@ -1,3 +1,4 @@
 dist/
 *.fpk
 AGENT_MEMORY.md
+RELEASE_NOTES.local.md
